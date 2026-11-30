@@ -652,6 +652,7 @@ export default function App() {
             processedJob={processedJobForPreview}
             onCalculateSurfaces={handleCalculateSurfaces}
             onOpenAggregationModal={() => setIsAggregationModalOpen(true)}
+            onOpenTableEditor={handleOpenGdbEditor}
             isOverlayOpen={isCRSModalOpen || isCommandPaletteOpen || isPythonModalOpen || isDoctorOpen || isHarmonizerOpen || isCertificateOpen || isAggregationModalOpen || isRelationshipMapperOpen || isGdbEditorOpen || isDataCleaningOpen}
           />
         )}

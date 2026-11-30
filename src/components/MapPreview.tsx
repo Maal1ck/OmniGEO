@@ -31,12 +31,27 @@ import {
   CheckSquare,
   Square,
   ZoomIn,
-  Check
+  Check,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  Filter,
+  Plus,
+  Trash2,
+  Edit3
 } from 'lucide-react';
-import { SpatialDataset, ConversionJob } from '../types/gis';
+import { SpatialDataset, ConversionJob, SupportedFormat } from '../types/gis';
 import { SurfaceUnit } from '../core/spatialAnalytics';
 import { getCRSByCode } from '../core/crsDefinitions';
 import { reprojectGeoJSON } from '../core/crsEngine';
+import {
+  TableQueryConfig,
+  FilterOperator,
+  createDefaultTableQueryConfig,
+  queryAndSortFeatureIndices,
+  EXPORT_FORMAT_OPTIONS,
+  exportFeatureSubset,
+} from '../core/tableQueryEngine';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
 
@@ -47,6 +62,7 @@ interface MapPreviewProps {
   processedJob?: ConversionJob | null;
   onCalculateSurfaces?: (unit: SurfaceUnit) => void;
   onOpenAggregationModal?: () => void;
+  onOpenTableEditor?: (datasetId: string) => void;
   isOverlayOpen?: boolean;
 }
 
@@ -78,9 +94,11 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   processedJob,
   onCalculateSurfaces,
   onOpenAggregationModal,
+  onOpenTableEditor,
   isOverlayOpen = false,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isFr = lang === 'fr';
   const { theme } = useTheme();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -215,7 +233,15 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const [activeBottomTab, setActiveBottomTab] = useState<'attributes' | 'metadata' | 'validation'>('attributes');
   const [attributeTableHeight, setAttributeTableHeight] = useState(256);
   const [isResizingAttributeTable, setIsResizingAttributeTable] = useState(false);
-  const [attributeSearch, setAttributeSearch] = useState('');
+  const [queryConfig, setQueryConfig] = useState<TableQueryConfig>(() => createDefaultTableQueryConfig());
+  const [showQueryBuilder, setShowQueryBuilder] = useState(false);
+  const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+  const [exportFormat, setExportFormat] = useState<SupportedFormat>('geojson');
+  const [exportScope, setExportScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
+  const [isExportingSubset, setIsExportingSubset] = useState(false);
+  const [tablePage, setTablePage] = useState(0);
+  const tablePageSize = 100;
   const [mapProjectionError, setMapProjectionError] = useState<string | null>(null);
   const [mapProjectionWarning, setMapProjectionWarning] = useState<string | null>(null);
   const [outputProjectionError, setOutputProjectionError] = useState<string | null>(null);
@@ -757,26 +783,212 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   };
 
   const features = dataset?.geojson?.features || (dataset?.geojson?.type === 'Feature' ? [dataset.geojson] : []);
-  const filteredFeatures = features.filter((f: any) => {
-    if (!attributeSearch.trim()) return true;
-    const s = attributeSearch.toLowerCase();
-    return Object.values(f.properties || {}).some(v => String(v).toLowerCase().includes(s));
-  });
 
-  const exportTableCSV = () => {
-    if (!dataset || !dataset.fields || dataset.fields.length === 0) return;
-    const headers = dataset.fields.map(f => f.name);
-    const rows = features.map((f: any) => 
-      headers.map(h => `"${String(f.properties?.[h] ?? '').replace(/"/g, '""')}"`).join(',')
-    );
-    const csvContent = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${dataset.name}_attributes.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  // Reset row selection & query when active dataset switches
+  useEffect(() => {
+    setSelectedRowIndices(new Set());
+    setShowSelectedOnly(false);
+    setTablePage(0);
+    setQueryConfig(createDefaultTableQueryConfig());
+    if (dataset?.isNonSpatial) {
+      setExportFormat('csv');
+    }
+  }, [dataset?.id]);
+
+  // Keep exportScope automatically synced with selection state
+  useEffect(() => {
+    if (selectedRowIndices.size > 0) {
+      setExportScope('selected');
+    } else {
+      setExportScope('filtered');
+    }
+  }, [selectedRowIndices.size]);
+
+  const queriedRowIndices = React.useMemo(() => {
+    const indices = queryAndSortFeatureIndices(features, dataset?.fields || [], queryConfig);
+    if (showSelectedOnly) {
+      return indices.filter(idx => selectedRowIndices.has(idx));
+    }
+    return indices;
+  }, [features, dataset?.fields, queryConfig, showSelectedOnly, selectedRowIndices]);
+
+  const filteredFeatures = React.useMemo(
+    () => queriedRowIndices.map(idx => features[idx]),
+    [queriedRowIndices, features]
+  );
+
+  const totalTablePages = Math.max(1, Math.ceil(queriedRowIndices.length / tablePageSize));
+  const safeTablePage = Math.min(tablePage, totalTablePages - 1);
+  const pageRowIndices = queriedRowIndices.slice(
+    safeTablePage * tablePageSize,
+    safeTablePage * tablePageSize + tablePageSize
+  );
+
+  const toggleRowSelection = (originalIdx: number, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedRowIndices(prev => {
+      const next = new Set(prev);
+      if (next.has(originalIdx)) {
+        next.delete(originalIdx);
+      } else {
+        next.add(originalIdx);
+      }
+      return next;
+    });
+  };
+
+  const selectAllFilteredRows = () => {
+    setSelectedRowIndices(prev => {
+      const next = new Set(prev);
+      queriedRowIndices.forEach(idx => next.add(idx));
+      return next;
+    });
+  };
+
+  const invertFilteredSelection = () => {
+    setSelectedRowIndices(prev => {
+      const next = new Set(prev);
+      for (const idx of queriedRowIndices) {
+        if (next.has(idx)) next.delete(idx);
+        else next.add(idx);
+      }
+      return next;
+    });
+  };
+
+  const clearRowSelection = () => {
+    setSelectedRowIndices(new Set());
+    setShowSelectedOnly(false);
+  };
+
+  const toggleSortField = (fieldName: string) => {
+    setQueryConfig(prev => {
+      if (prev.sortField !== fieldName) {
+        return { ...prev, sortField: fieldName, sortDirection: 'asc' };
+      }
+      if (prev.sortDirection === 'asc') {
+        return { ...prev, sortField: fieldName, sortDirection: 'desc' };
+      }
+      return { ...prev, sortField: null, sortDirection: 'asc' };
+    });
+  };
+
+  const addFilterRule = () => {
+    const defaultField = dataset?.fields?.[0]?.name || '__any__';
+    setQueryConfig(prev => ({
+      ...prev,
+      rules: [
+        ...prev.rules,
+        {
+          id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          field: defaultField,
+          operator: 'contains',
+          value: '',
+        },
+      ],
+    }));
+    setShowQueryBuilder(true);
+  };
+
+  const updateFilterRule = (id: string, patch: Partial<{ field: string; operator: FilterOperator; value: string }>) => {
+    setQueryConfig(prev => ({
+      ...prev,
+      rules: prev.rules.map(r => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+    setTablePage(0);
+  };
+
+  const removeFilterRule = (id: string) => {
+    setQueryConfig(prev => ({
+      ...prev,
+      rules: prev.rules.filter(r => r.id !== id),
+    }));
+    setTablePage(0);
+  };
+
+  const zoomToSelectedFeatures = () => {
+    const map = mapInstanceRef.current;
+    if (!map || !dataset || dataset.isNonSpatial) return;
+
+    const targetIndices = selectedRowIndices.size > 0
+      ? Array.from(selectedRowIndices)
+      : queriedRowIndices;
+    const targetFeats = targetIndices.map(i => features[i]).filter(Boolean);
+    if (targetFeats.length === 0) return;
+
+    try {
+      const sourceCRS = dataset.detectedCRS?.code || 'EPSG:4326';
+      let collection: any = { type: 'FeatureCollection', features: targetFeats };
+      if (sourceCRS !== 'EPSG:4326' && getCRSByCode(sourceCRS)) {
+        collection = reprojectGeoJSON(collection, sourceCRS, 'EPSG:4326').geojson;
+      }
+
+      if (featureHighlightRef.current) {
+        map.removeLayer(featureHighlightRef.current);
+        featureHighlightRef.current = null;
+      }
+
+      const tempLayer = L.geoJSON(collection, {
+        style: {
+          color: '#F59E0B',
+          weight: 3.5,
+          fillColor: '#F59E0B',
+          fillOpacity: 0.45,
+        },
+        pointToLayer: (_f, latlng) =>
+          L.circleMarker(latlng, {
+            radius: 8,
+            fillColor: '#F59E0B',
+            color: '#FFFFFF',
+            weight: 2,
+            fillOpacity: 0.9,
+          }),
+      }).addTo(map);
+
+      featureHighlightRef.current = tempLayer;
+      setTimeout(() => {
+        if (featureHighlightRef.current === tempLayer) {
+          map.removeLayer(tempLayer);
+          featureHighlightRef.current = null;
+        }
+      }, 4500);
+
+      const bounds = tempLayer.getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16, animate: true });
+      }
+    } catch (err) {
+      console.error('Failed to zoom to selected features:', err);
+    }
+  };
+
+  const handleExportRecords = async () => {
+    if (!dataset) return;
+    setIsExportingSubset(true);
+    try {
+      let targetIndices: number[];
+      let suffix = 'all';
+      if (exportScope === 'selected' && selectedRowIndices.size > 0) {
+        targetIndices = queriedRowIndices.filter(idx => selectedRowIndices.has(idx));
+        if (targetIndices.length === 0) {
+          targetIndices = Array.from(selectedRowIndices);
+        }
+        suffix = `selected_${targetIndices.length}`;
+      } else if (exportScope === 'filtered') {
+        targetIndices = queriedRowIndices;
+        suffix = `filtered_${targetIndices.length}`;
+      } else {
+        targetIndices = features.map((_: any, i: number) => i);
+        suffix = `all_${targetIndices.length}`;
+      }
+
+      const subset = targetIndices.map(idx => features[idx]).filter(Boolean);
+      await exportFeatureSubset(dataset, subset, exportFormat, suffix);
+    } catch (err) {
+      console.error('Failed to export records:', err);
+    } finally {
+      setIsExportingSubset(false);
+    }
   };
 
   return (
@@ -1692,39 +1904,404 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               </div>
 
               {activeBottomTab === 'attributes' && (
-                <div className="flex items-center space-x-2">
-                  <button
-                    onClick={exportTableCSV}
-                    className={`flex items-center space-x-1 px-2.5 py-1 rounded-md text-xs transition-colors border ${
-                      theme === 'light'
-                        ? 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
-                        : 'bg-stone-850 hover:bg-stone-800 text-stone-300 border-stone-700'
-                    }`}
-                    title={t.common.exportCsv}
-                  >
-                    <Download className="w-3 h-3 text-amber-500" />
-                    <span className="hidden sm:inline">{t.common.exportCsv}</span>
-                  </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Selection counter badge */}
+                  {selectedRowIndices.size > 0 && (
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center gap-1">
+                      <CheckSquare className="w-3 h-3" />
+                      <span>
+                        {selectedRowIndices.size} {isFr ? 'sélectionnée(s)' : 'selected'}
+                      </span>
+                    </span>
+                  )}
 
+                  {/* Search Column Selector */}
+                  <select
+                    value={queryConfig.searchColumn}
+                    onChange={(e) => {
+                      setQueryConfig(prev => ({ ...prev, searchColumn: e.target.value }));
+                      setTablePage(0);
+                    }}
+                    className={`border rounded-md px-2 py-0.5 text-xs font-mono focus:outline-none focus:border-amber-500 ${
+                      theme === 'light'
+                        ? 'bg-white border-[#C2D2C2] text-stone-800'
+                        : 'bg-[#0D1413] border-stone-700 text-stone-200'
+                    }`}
+                    title={isFr ? 'Colonne de recherche' : 'Search column'}
+                  >
+                    <option value="__all__">{isFr ? 'Toutes colonnes' : 'All columns'}</option>
+                    {dataset?.fields.map(f => (
+                      <option key={f.name} value={f.name}>{f.name}</option>
+                    ))}
+                  </select>
+
+                  {/* Search Input */}
                   <div className="relative">
-                    <Search className={`w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 ${
-                      theme === 'light' ? 'text-stone-400' : 'text-stone-400'
-                    }`} />
+                    <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400" />
                     <input
                       type="text"
                       placeholder={t.map.filterRowsPlaceholder}
-                      value={attributeSearch}
-                      onChange={(e) => setAttributeSearch(e.target.value)}
-                      className={`border rounded-md px-2 pl-7 py-0.5 text-xs focus:outline-none focus:border-amber-500 ${
+                      value={queryConfig.globalSearch}
+                      onChange={(e) => {
+                        setQueryConfig(prev => ({ ...prev, globalSearch: e.target.value }));
+                        setTablePage(0);
+                      }}
+                      className={`border rounded-md px-2 pl-7 py-0.5 text-xs w-40 sm:w-52 focus:outline-none focus:border-amber-500 ${
                         theme === 'light'
                           ? 'bg-white border-[#C2D2C2] text-stone-900 placeholder-stone-400'
                           : 'bg-[#0D1413] border-stone-700 text-stone-100 placeholder-stone-500'
                       }`}
                     />
                   </div>
+
+                  {/* Fuzzy Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueryConfig(prev => ({ ...prev, fuzzySearch: !prev.fuzzySearch }));
+                      setTablePage(0);
+                    }}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                      queryConfig.fuzzySearch
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
+                        : theme === 'light'
+                        ? 'bg-white border-stone-300 text-stone-600 hover:bg-stone-100'
+                        : 'bg-stone-900 border-stone-700 text-stone-400 hover:text-stone-200'
+                    }`}
+                    title={isFr ? 'Recherche floue (tolère les fautes de frappe et accents)' : 'Fuzzy search (tolerates typos & accents)'}
+                  >
+                    ~ {isFr ? 'Flou' : 'Fuzzy'}
+                  </button>
+
+                  {/* Advanced Rules Filter Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setShowQueryBuilder(v => !v)}
+                    className={`flex items-center space-x-1 px-2 py-0.5 rounded-md text-xs border transition-colors cursor-pointer ${
+                      showQueryBuilder || queryConfig.rules.length > 0
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
+                        : theme === 'light'
+                        ? 'bg-white border-stone-300 text-stone-700 hover:bg-stone-100'
+                        : 'bg-stone-900 border-stone-700 text-stone-300 hover:bg-stone-800'
+                    }`}
+                    title={isFr ? 'Moteur de requêtes & filtres multi-critères' : 'Multi-rule query & filter builder'}
+                  >
+                    <Filter className="w-3 h-3" />
+                    <span className="hidden md:inline">{isFr ? 'Filtres' : 'Query'}</span>
+                    {queryConfig.rules.length > 0 && (
+                      <span className="px-1 rounded bg-amber-500 text-stone-950 text-[10px] font-mono font-bold">
+                        {queryConfig.rules.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Multi-format Export Scope + Format + Button */}
+                  <div className="flex items-center space-x-1 pl-1 border-l border-stone-700/50">
+                    <select
+                      value={exportScope}
+                      onChange={(e) => setExportScope(e.target.value as 'selected' | 'filtered' | 'all')}
+                      className={`border rounded-md px-1.5 py-0.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
+                        theme === 'light'
+                          ? 'bg-white border-[#C2D2C2] text-stone-800'
+                          : 'bg-[#0D1413] border-stone-700 text-stone-200'
+                      }`}
+                      title={isFr ? 'Périmètre des lignes à exporter' : 'Records scope to export'}
+                    >
+                      <option value="selected" disabled={selectedRowIndices.size === 0}>
+                        {isFr ? `Sélection (${selectedRowIndices.size})` : `Selected (${selectedRowIndices.size})`}
+                      </option>
+                      <option value="filtered">
+                        {isFr ? `Filtrées (${queriedRowIndices.length})` : `Filtered (${queriedRowIndices.length})`}
+                      </option>
+                      <option value="all">
+                        {isFr ? `Toutes (${features.length})` : `All (${features.length})`}
+                      </option>
+                    </select>
+
+                    <select
+                      value={exportFormat}
+                      onChange={(e) => setExportFormat(e.target.value as SupportedFormat)}
+                      className={`border rounded-md px-1.5 py-0.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
+                        theme === 'light'
+                          ? 'bg-white border-[#C2D2C2] text-stone-800'
+                          : 'bg-[#0D1413] border-stone-700 text-stone-200'
+                      }`}
+                      title={isFr ? 'Format d’exportation' : 'Export format'}
+                    >
+                      {EXPORT_FORMAT_OPTIONS.filter(opt => !dataset?.isNonSpatial || opt.supportsNonSpatial).map(opt => (
+                        <option key={opt.format} value={opt.format}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={isExportingSubset || !dataset}
+                      onClick={handleExportRecords}
+                      className="flex items-center space-x-1 px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 disabled:opacity-40 transition-colors cursor-pointer"
+                      title={isFr ? 'Exporter les enregistrements dans le format choisi' : 'Export records in chosen format'}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span className="hidden sm:inline">
+                        {isExportingSubset ? '...' : (isFr ? 'Exporter' : 'Export')}
+                      </span>
+                    </button>
+                  </div>
+
+                  {onOpenTableEditor && dataset && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTableEditor(dataset.id)}
+                      className={`flex items-center space-x-1 px-2 py-0.5 rounded-md text-xs border transition-colors cursor-pointer ${
+                        theme === 'light'
+                          ? 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
+                          : 'bg-stone-900 hover:bg-stone-800 text-amber-300 border-stone-700'
+                      }`}
+                      title={isFr ? 'Ouvrir dans l’éditeur de table pour modifier la sélection' : 'Open in Table Editor to edit selected records'}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      <span className="hidden lg:inline">{isFr ? 'Éditer' : 'Edit'}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
+
+            {/* Sub-bar: Selection actions & Advanced Query Builder */}
+            {activeBottomTab === 'attributes' && (
+              <div className={`px-4 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono ${
+                theme === 'light' ? 'bg-[#F0F5EE] border-[#D4DFD3] text-stone-700' : 'bg-[#0D1413] border-stone-800/80 text-stone-400'
+              }`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={selectAllFilteredRows}
+                    className="px-2 py-0.5 rounded border border-stone-700/60 hover:border-amber-500/60 hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    {isFr ? `Tout sélectionner (${queriedRowIndices.length})` : `Select Filtered (${queriedRowIndices.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={invertFilteredSelection}
+                    className="px-2 py-0.5 rounded border border-stone-700/60 hover:border-amber-500/60 hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    {isFr ? 'Inverser' : 'Invert'}
+                  </button>
+                  {selectedRowIndices.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={clearRowSelection}
+                        className="px-2 py-0.5 rounded border border-rose-800/60 text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      >
+                        {isFr ? 'Effacer sélection' : 'Clear Selection'}
+                      </button>
+                      <label className="flex items-center space-x-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showSelectedOnly}
+                          onChange={(e) => {
+                            setShowSelectedOnly(e.target.checked);
+                            setTablePage(0);
+                          }}
+                          className="accent-amber-500 rounded"
+                        />
+                        <span>{isFr ? 'Afficher sélection uniquement' : 'Show selected only'}</span>
+                      </label>
+                    </>
+                  )}
+                  {!dataset?.isNonSpatial && (selectedRowIndices.size > 0 || queriedRowIndices.length < features.length) && (
+                    <button
+                      type="button"
+                      onClick={zoomToSelectedFeatures}
+                      className="flex items-center space-x-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25 transition-colors cursor-pointer"
+                    >
+                      <ZoomIn className="w-3 h-3" />
+                      <span>
+                        {selectedRowIndices.size > 0
+                          ? (isFr ? 'Zoomer sur la sélection' : 'Zoom to Selected')
+                          : (isFr ? 'Zoomer sur le filtre' : 'Zoom to Filtered')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Pagination & Sort Summary */}
+                <div className="flex items-center space-x-2">
+                  {queryConfig.sortField && (
+                    <span className="px-2 py-0.5 rounded bg-stone-800 text-amber-300 border border-stone-700 flex items-center gap-1">
+                      <span>
+                        {isFr ? 'Tri:' : 'Sort:'} {queryConfig.sortField} ({queryConfig.sortDirection.toUpperCase()})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQueryConfig(prev => ({ ...prev, sortField: null }))}
+                        className="hover:text-white"
+                        title={isFr ? 'Réinitialiser le tri' : 'Reset sort'}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  <span>
+                    {queriedRowIndices.length.toLocaleString()} / {features.length.toLocaleString()} {isFr ? 'lignes' : 'rows'}
+                  </span>
+                  {totalTablePages > 1 && (
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        disabled={safeTablePage === 0}
+                        onClick={() => setTablePage(p => Math.max(0, p - 1))}
+                        className="px-1.5 py-0.5 rounded border border-stone-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        ‹
+                      </button>
+                      <span>{safeTablePage + 1}/{totalTablePages}</span>
+                      <button
+                        type="button"
+                        disabled={safeTablePage >= totalTablePages - 1}
+                        onClick={() => setTablePage(p => Math.min(totalTablePages - 1, p + 1))}
+                        className="px-1.5 py-0.5 rounded border border-stone-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        ›
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Advanced Multi-Rule Query Builder Panel */}
+            {activeBottomTab === 'attributes' && showQueryBuilder && (
+              <div className={`px-4 py-2.5 border-b space-y-2 text-xs font-mono ${
+                theme === 'light' ? 'bg-[#E9F0E6] border-[#D4DFD3]' : 'bg-[#121C1A] border-stone-800'
+              }`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-bold text-amber-500 uppercase text-[10px]">
+                      {isFr ? 'Moteur de Requêtes & Filtres :' : 'Query & Filter Engine:'}
+                    </span>
+                    <select
+                      value={queryConfig.ruleLogic}
+                      onChange={(e) => setQueryConfig(prev => ({ ...prev, ruleLogic: e.target.value as 'AND' | 'OR' }))}
+                      className="rounded px-2 py-0.5 text-[11px] bg-stone-900 border border-stone-700 text-amber-300"
+                    >
+                      <option value="AND">{isFr ? 'Toutes les règles (ET / AND)' : 'Match ALL rules (AND)'}</option>
+                      <option value="OR">{isFr ? 'Au moins une règle (OU / OR)' : 'Match ANY rule (OR)'}</option>
+                    </select>
+                    <label className="flex items-center space-x-1 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={queryConfig.caseSensitive}
+                        onChange={(e) => setQueryConfig(prev => ({ ...prev, caseSensitive: e.target.checked }))}
+                        className="accent-amber-500"
+                      />
+                      <span>{isFr ? 'Sensible à la casse' : 'Case sensitive'}</span>
+                    </label>
+                    {queryConfig.fuzzySearch && (
+                      <label className="flex items-center space-x-1.5 text-[11px]">
+                        <span>{isFr ? 'Seuil flou:' : 'Fuzzy threshold:'}</span>
+                        <input
+                          type="range"
+                          min="0.6"
+                          max="0.95"
+                          step="0.05"
+                          value={queryConfig.fuzzyThreshold}
+                          onChange={(e) => setQueryConfig(prev => ({ ...prev, fuzzyThreshold: Number(e.target.value) }))}
+                          className="w-20 accent-amber-500"
+                        />
+                        <span className="text-amber-400">{Math.round(queryConfig.fuzzyThreshold * 100)}%</span>
+                      </label>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={addFilterRule}
+                      className="flex items-center space-x-1 px-2 py-0.5 rounded bg-amber-600 text-stone-950 font-bold text-[11px] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{isFr ? 'Ajouter critère' : 'Add Rule'}</span>
+                    </button>
+                    {queryConfig.rules.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setQueryConfig(prev => ({ ...prev, rules: [] }))}
+                        className="px-2 py-0.5 rounded border border-stone-700 text-stone-400 hover:text-stone-200 text-[11px] cursor-pointer"
+                      >
+                        {isFr ? 'Réinitialiser' : 'Clear Rules'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {queryConfig.rules.length === 0 ? (
+                  <div className="text-[11px] text-stone-500">
+                    {isFr
+                      ? 'Aucun filtre avancé actif. Cliquez sur "Ajouter critère" pour filtrer par colonne, opérateur (=, ≠, >, <, flou, regex, vide...).'
+                      : 'No advanced filter rules yet. Click "Add Rule" to filter by column, operator (=, ≠, >, <, fuzzy, regex, empty...).'}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                    {queryConfig.rules.map(rule => (
+                      <div key={rule.id} className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={rule.field}
+                          onChange={(e) => updateFilterRule(rule.id, { field: e.target.value })}
+                          className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-200"
+                        >
+                          <option value="__any__">{isFr ? 'N’importe quelle colonne' : 'Any Column'}</option>
+                          {dataset?.fields.map(f => (
+                            <option key={f.name} value={f.name}>{f.name} ({f.type})</option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={rule.operator}
+                          onChange={(e) => updateFilterRule(rule.id, { operator: e.target.value as FilterOperator })}
+                          className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-amber-300"
+                        >
+                          <option value="contains">{isFr ? 'Contient' : 'Contains'}</option>
+                          <option value="not_contains">{isFr ? 'Ne contient pas' : 'Does not contain'}</option>
+                          <option value="equals">{isFr ? 'Égal à (=)' : 'Equals (=)'}</option>
+                          <option value="not_equals">{isFr ? 'Différent de (≠)' : 'Not equal (≠)'}</option>
+                          <option value="starts_with">{isFr ? 'Commence par' : 'Starts with'}</option>
+                          <option value="ends_with">{isFr ? 'Se termine par' : 'Ends with'}</option>
+                          <option value="fuzzy">{isFr ? 'Correspondance floue (~)' : 'Fuzzy match (~)'}</option>
+                          <option value="gt">{isFr ? 'Supérieur à (>)' : 'Greater than (>)'}</option>
+                          <option value="gte">{isFr ? 'Supérieur ou égal (≥)' : 'Greater or equal (≥)'}</option>
+                          <option value="lt">{isFr ? 'Inférieur à (<)' : 'Less than (<)'}</option>
+                          <option value="lte">{isFr ? 'Inférieur ou égal (≤)' : 'Less or equal (≤)'}</option>
+                          <option value="regex">{isFr ? 'Expression régulière (Regex)' : 'Regular Expression (Regex)'}</option>
+                          <option value="is_empty">{isFr ? 'Est vide / NULL' : 'Is Empty / NULL'}</option>
+                          <option value="is_not_empty">{isFr ? 'N’est pas vide' : 'Is Not Empty'}</option>
+                        </select>
+
+                        {rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty' && (
+                          <input
+                            type="text"
+                            value={rule.value}
+                            onChange={(e) => updateFilterRule(rule.id, { value: e.target.value })}
+                            placeholder={isFr ? 'Valeur à chercher...' : 'Value to match...'}
+                            className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-100 flex-1 min-w-[140px]"
+                          />
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => removeFilterRule(rule.id)}
+                          className="p-1 rounded hover:bg-rose-950/50 text-stone-400 hover:text-rose-400 cursor-pointer"
+                          title={isFr ? 'Supprimer ce critère' : 'Remove rule'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Drawer Content */}
             <div className="flex-1 overflow-auto">
@@ -1732,36 +2309,79 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                 <div className="w-full overflow-x-auto">
                   {dataset?.fields && dataset.fields.length > 0 ? (
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className={`sticky top-0 border-b font-mono text-[11px] ${
+                      <thead className={`sticky top-0 z-10 border-b font-mono text-[11px] ${
                         theme === 'light'
                           ? 'bg-[#DFE7DD] border-stone-300 text-stone-700'
                           : 'bg-[#0B1210] border-stone-800 text-stone-400'
                       }`}>
                         <tr>
+                          <th className="py-2 px-3 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                pageRowIndices.length > 0 &&
+                                pageRowIndices.every(idx => selectedRowIndices.has(idx))
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedRowIndices(prev => {
+                                    const next = new Set(prev);
+                                    pageRowIndices.forEach(idx => next.add(idx));
+                                    return next;
+                                  });
+                                } else {
+                                  setSelectedRowIndices(prev => {
+                                    const next = new Set(prev);
+                                    pageRowIndices.forEach(idx => next.delete(idx));
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="accent-amber-500 rounded cursor-pointer"
+                              aria-label={isFr ? 'Sélectionner les lignes de la page' : 'Select page rows'}
+                            />
+                          </th>
                           <th className="py-2.5 px-3 w-12 text-stone-500">#</th>
                           {dataset.fields.map(f => {
                             const isCalculatedCol = f.name.startsWith('surface_') || f.name.startsWith('count_by_') || f.name.includes('_by_');
+                            const isSorted = queryConfig.sortField === f.name;
                             return (
-                              <th key={f.name} className="py-2.5 px-3 whitespace-nowrap">
-                                <span className={`font-bold ${
-                                  isCalculatedCol 
-                                    ? (theme === 'light' ? 'text-amber-800' : 'text-amber-300')
-                                    : (theme === 'light' ? 'text-stone-900' : 'text-stone-200')
-                                }`}>
-                                  {f.name}
-                                </span>
-                                {isCalculatedCol && (
-                                  <span className={`ml-1 px-1 py-0.2 rounded text-[8px] uppercase font-bold border ${
-                                    theme === 'light'
-                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                      : 'bg-amber-950 text-amber-400 border-amber-600/50'
+                              <th
+                                key={f.name}
+                                onClick={() => toggleSortField(f.name)}
+                                className="py-2.5 px-3 whitespace-nowrap cursor-pointer select-none hover:bg-amber-500/10 transition-colors"
+                                title={isFr ? 'Cliquer pour trier par cette colonne' : 'Click to sort by this column'}
+                              >
+                                <div className="inline-flex items-center space-x-1">
+                                  <span className={`font-bold ${
+                                    isSorted
+                                      ? 'text-amber-500 underline'
+                                      : isCalculatedCol 
+                                      ? (theme === 'light' ? 'text-amber-800' : 'text-amber-300')
+                                      : (theme === 'light' ? 'text-stone-900' : 'text-stone-200')
                                   }`}>
-                                    CALC
+                                    {f.name}
                                   </span>
-                                )}
-                                <span className={`ml-1 text-[9px] uppercase ${
-                                  theme === 'light' ? 'text-stone-500' : 'text-stone-500'
-                                }`}>({f.type})</span>
+                                  {isCalculatedCol && (
+                                    <span className={`px-1 py-0.2 rounded text-[8px] uppercase font-bold border ${
+                                      theme === 'light'
+                                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                        : 'bg-amber-950 text-amber-400 border-amber-600/50'
+                                    }`}>
+                                      CALC
+                                    </span>
+                                  )}
+                                  <span className="text-[9px] uppercase text-stone-500">({f.type})</span>
+                                  {isSorted ? (
+                                    queryConfig.sortDirection === 'asc' ? (
+                                      <ArrowUp className="w-3 h-3 text-amber-500" />
+                                    ) : (
+                                      <ArrowDown className="w-3 h-3 text-amber-500" />
+                                    )
+                                  ) : (
+                                    <ArrowUpDown className="w-3 h-3 text-stone-500/50" />
+                                  )}
+                                </div>
                               </th>
                             );
                           })}
@@ -1770,38 +2390,68 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                       <tbody className={`divide-y font-mono text-[11px] ${
                         theme === 'light' ? 'divide-stone-200' : 'divide-stone-850/60'
                       }`}>
-                        {filteredFeatures.slice(0, 100).map((f: any, idx: number) => (
-                          <tr
-                            key={idx}
-                            onClick={() => zoomToFeature(f, idx)}
-                            className={`cursor-pointer transition-colors group ${
-                              theme === 'light'
-                                ? 'hover:bg-amber-50/80 text-stone-900'
-                                : 'hover:bg-stone-850/60 text-stone-200'
-                            }`}
-                            title="Click to zoom to this feature on the map"
-                          >
-                            <td className={`py-2 px-3 tabular-nums ${theme === 'light' ? 'text-stone-500 group-hover:text-amber-800' : 'text-stone-500 group-hover:text-amber-400'}`}>
-                              {idx + 1}
+                        {pageRowIndices.map((originalIdx: number) => {
+                          const f = features[originalIdx];
+                          const isSelected = selectedRowIndices.has(originalIdx);
+                          return (
+                            <tr
+                              key={originalIdx}
+                              onClick={() => zoomToFeature(f, originalIdx)}
+                              className={`cursor-pointer transition-colors group ${
+                                isSelected
+                                  ? theme === 'light'
+                                    ? 'bg-amber-100/70 hover:bg-amber-100 text-stone-950'
+                                    : 'bg-amber-500/15 hover:bg-amber-500/20 text-stone-100'
+                                  : theme === 'light'
+                                  ? 'hover:bg-amber-50/80 text-stone-900'
+                                  : 'hover:bg-stone-850/60 text-stone-200'
+                              }`}
+                              title="Click to zoom to this feature on the map"
+                            >
+                              <td
+                                className="py-2 px-3 text-center"
+                                onClick={(e) => toggleRowSelection(originalIdx, e)}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => {}}
+                                  className="accent-amber-500 rounded cursor-pointer"
+                                  aria-label={`Select row ${originalIdx + 1}`}
+                                />
+                              </td>
+                              <td className={`py-2 px-3 tabular-nums ${theme === 'light' ? 'text-stone-500 group-hover:text-amber-800' : 'text-stone-500 group-hover:text-amber-400'}`}>
+                                {originalIdx + 1}
+                              </td>
+                              {dataset.fields.map(field => {
+                                const isCalculatedCol = field.name.startsWith('surface_') || field.name.startsWith('count_by_') || field.name.includes('_by_');
+                                const val = f?.properties?.[field.name];
+                                return (
+                                  <td 
+                                    key={field.name} 
+                                    className={`py-2 px-3 max-w-xs truncate tabular-nums ${
+                                      isCalculatedCol 
+                                        ? (theme === 'light' ? 'text-amber-700 font-bold' : 'text-amber-300 font-semibold')
+                                        : (theme === 'light' ? 'text-stone-800' : 'text-stone-300')
+                                    }`}
+                                  >
+                                    {val !== undefined && val !== null ? String(val) : '-'}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
+                        {pageRowIndices.length === 0 && (
+                          <tr>
+                            <td
+                              colSpan={dataset.fields.length + 2}
+                              className="py-6 text-center text-stone-500"
+                            >
+                              {isFr ? 'Aucun enregistrement ne correspond aux critères.' : 'No matching records found.'}
                             </td>
-                            {dataset.fields.map(field => {
-                              const isCalculatedCol = field.name.startsWith('surface_') || field.name.startsWith('count_by_') || field.name.includes('_by_');
-                              const val = f.properties?.[field.name];
-                              return (
-                                <td 
-                                  key={field.name} 
-                                  className={`py-2 px-3 max-w-xs truncate tabular-nums ${
-                                    isCalculatedCol 
-                                      ? (theme === 'light' ? 'text-amber-700 font-bold' : 'text-amber-300 font-semibold')
-                                      : (theme === 'light' ? 'text-stone-800' : 'text-stone-300')
-                                  }`}
-                                >
-                                  {val !== undefined && val !== null ? String(val) : '-'}
-                                </td>
-                              );
-                            })}
                           </tr>
-                        ))}
+                        )}
                       </tbody>
                     </table>
                   ) : (

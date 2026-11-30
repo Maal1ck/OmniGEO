@@ -18,11 +18,25 @@ import {
   Search,
   Replace,
   Check,
+  Filter,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  CheckSquare,
+  Calculator,
 } from 'lucide-react';
-import { SpatialDataset, AttributeField, DefinedRelationship } from '../types/gis';
+import { SpatialDataset, AttributeField, DefinedRelationship, SupportedFormat } from '../types/gis';
 import { computeGeoJSONBounds, validateDatasetGeometries } from '../core/geometryValidation';
 import { extractSchemaFields } from '../core/formatParsers';
 import { exportDatasetsToFileGdbZip } from '../core/fileGdbEngine';
+import {
+  TableQueryConfig,
+  FilterOperator,
+  createDefaultTableQueryConfig,
+  queryAndSortFeatureIndices,
+  EXPORT_FORMAT_OPTIONS,
+  exportFeatureSubset,
+} from '../core/tableQueryEngine';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
 
@@ -68,17 +82,32 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   const [draftFields, setDraftFields] = useState<AttributeField[]>([]);
   const [draftFeatures, setDraftFeatures] = useState<any[]>([]);
 
-  // Data Grid UI states
-  const [rowSearch, setRowSearch] = useState('');
+  // Data Grid UI states: strong search, multi-rule filter, sort & row selection
+  const [queryConfig, setQueryConfig] = useState<TableQueryConfig>(() => createDefaultTableQueryConfig());
+  const [showQueryBuilder, setShowQueryBuilder] = useState(false);
+  const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [page, setPage] = useState(0);
   const pageSize = 25;
 
-  // Bulk find & replace
+  // Bulk find & replace + bulk update on selected/filtered/all rows
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [replaceColumn, setReplaceColumn] = useState('');
   const [findValue, setFindValue] = useState('');
   const [replaceWith, setReplaceWith] = useState('');
+  const [editScope, setEditScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
+  const [bulkActionMode, setBulkActionMode] = useState<'replace' | 'set_value' | 'prefix_suffix' | 'case' | 'math'>('replace');
+  const [bulkPrefix, setBulkPrefix] = useState('');
+  const [bulkSuffix, setBulkSuffix] = useState('');
+  const [bulkCaseMode, setBulkCaseMode] = useState<'upper' | 'lower' | 'title' | 'trim'>('upper');
+  const [bulkMathOp, setBulkMathOp] = useState<'add' | 'sub' | 'mul' | 'div' | 'round'>('add');
+  const [bulkMathOperand, setBulkMathOperand] = useState('1');
   const [replaceResult, setReplaceResult] = useState('');
+
+  // Export subset states
+  const [exportFormat, setExportFormat] = useState<SupportedFormat>('geojson');
+  const [exportScope, setExportScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
+  const [isExportingSubset, setIsExportingSubset] = useState(false);
 
   // Schema add column
   const [newColName, setNewColName] = useState('');
@@ -122,35 +151,55 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     setReplaceResult('');
     setNewColAutoIncrement(false);
     setPage(0);
-    setRowSearch('');
+    setQueryConfig(createDefaultTableQueryConfig());
+    setSelectedRowIndices(new Set());
+    setShowSelectedOnly(false);
     setSavedNotice(null);
+    if (currentSource.isNonSpatial) {
+      setExportFormat('csv');
+    }
   }, [currentSource]);
+
+  // Automatically default editScope and exportScope to 'selected' whenever rows are checked
+  useEffect(() => {
+    if (selectedRowIndices.size > 0) {
+      setEditScope('selected');
+      setExportScope('selected');
+    } else {
+      setEditScope('filtered');
+      setExportScope('filtered');
+    }
+  }, [selectedRowIndices.size]);
+
+  const filteredRowIndices = useMemo(() => {
+    const indices = queryAndSortFeatureIndices(draftFeatures, draftFields, queryConfig);
+    if (showSelectedOnly) {
+      return indices.filter((idx) => selectedRowIndices.has(idx));
+    }
+    return indices;
+  }, [draftFeatures, draftFields, queryConfig, showSelectedOnly, selectedRowIndices]);
+
+  // Indices targeted by bulk edit operations
+  const targetEditRowIndices = useMemo(() => {
+    if (editScope === 'selected') {
+      return Array.from(selectedRowIndices).filter((idx) => idx >= 0 && idx < draftFeatures.length);
+    }
+    if (editScope === 'filtered') {
+      return filteredRowIndices;
+    }
+    return draftFeatures.map((_, idx) => idx);
+  }, [editScope, selectedRowIndices, filteredRowIndices, draftFeatures]);
 
   const matchingReplaceCells = useMemo(() => {
     if (!replaceColumn) return 0;
-    return draftFeatures.reduce(
-      (count, feature) =>
-        matchesFindValue(feature?.properties?.[replaceColumn], findValue) ? count + 1 : count,
+    return targetEditRowIndices.reduce(
+      (count, rowIdx) =>
+        matchesFindValue(draftFeatures[rowIdx]?.properties?.[replaceColumn], findValue)
+          ? count + 1
+          : count,
       0
     );
-  }, [draftFeatures, findValue, replaceColumn]);
-
-  const filteredRowIndices = useMemo(() => {
-    const q = rowSearch.trim().toLowerCase();
-    const indices: number[] = [];
-    for (let i = 0; i < draftFeatures.length; i++) {
-      if (!q) {
-        indices.push(i);
-        continue;
-      }
-      const props = draftFeatures[i]?.properties || {};
-      const match = Object.values(props).some(
-        (v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)
-      );
-      if (match) indices.push(i);
-    }
-    return indices;
-  }, [draftFeatures, rowSearch]);
+  }, [draftFeatures, findValue, replaceColumn, targetEditRowIndices]);
 
   if (!isOpen || !currentSource) return null;
 
@@ -160,6 +209,87 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     safePage * pageSize,
     safePage * pageSize + pageSize
   );
+
+  const toggleRowSelection = (rowIdx: number) => {
+    setSelectedRowIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowIdx)) next.delete(rowIdx);
+      else next.add(rowIdx);
+      return next;
+    });
+  };
+
+  const selectAllFilteredRows = () => {
+    setSelectedRowIndices((prev) => {
+      const next = new Set(prev);
+      filteredRowIndices.forEach((idx) => next.add(idx));
+      return next;
+    });
+  };
+
+  const invertFilteredSelection = () => {
+    setSelectedRowIndices((prev) => {
+      const next = new Set(prev);
+      for (const idx of filteredRowIndices) {
+        if (next.has(idx)) next.delete(idx);
+        else next.add(idx);
+      }
+      return next;
+    });
+  };
+
+  const clearRowSelection = () => {
+    setSelectedRowIndices(new Set());
+    setShowSelectedOnly(false);
+  };
+
+  const toggleSortField = (fieldName: string) => {
+    setQueryConfig((prev) => {
+      if (prev.sortField !== fieldName) {
+        return { ...prev, sortField: fieldName, sortDirection: 'asc' };
+      }
+      if (prev.sortDirection === 'asc') {
+        return { ...prev, sortField: fieldName, sortDirection: 'desc' };
+      }
+      return { ...prev, sortField: null, sortDirection: 'asc' };
+    });
+  };
+
+  const addFilterRule = () => {
+    const defaultField = draftFields[0]?.name || '__any__';
+    setQueryConfig((prev) => ({
+      ...prev,
+      rules: [
+        ...prev.rules,
+        {
+          id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          field: defaultField,
+          operator: 'contains',
+          value: '',
+        },
+      ],
+    }));
+    setShowQueryBuilder(true);
+  };
+
+  const updateFilterRule = (
+    id: string,
+    patch: Partial<{ field: string; operator: FilterOperator; value: string }>
+  ) => {
+    setQueryConfig((prev) => ({
+      ...prev,
+      rules: prev.rules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+    setPage(0);
+  };
+
+  const removeFilterRule = (id: string) => {
+    setQueryConfig((prev) => ({
+      ...prev,
+      rules: prev.rules.filter((r) => r.id !== id),
+    }));
+    setPage(0);
+  };
 
   const buildUpdatedDataset = (): SpatialDataset => {
     const geojson = {
@@ -298,6 +428,58 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
 
   const handleDeleteRow = (rowIdx: number) => {
     setDraftFeatures((prev) => prev.filter((_, idx) => idx !== rowIdx));
+    setSelectedRowIndices((prev) => {
+      const next = new Set<number>();
+      prev.forEach((idx) => {
+        if (idx < rowIdx) next.add(idx);
+        else if (idx > rowIdx) next.add(idx - 1);
+      });
+      return next;
+    });
+  };
+
+  const handleDeleteSelectedRows = () => {
+    if (selectedRowIndices.size === 0) return;
+    setDraftFeatures((prev) => prev.filter((_, idx) => !selectedRowIndices.has(idx)));
+    setSelectedRowIndices(new Set());
+    setShowSelectedOnly(false);
+    setPage(0);
+  };
+
+  const handleExportEditorSubset = async () => {
+    setIsExportingSubset(true);
+    try {
+      const updated = buildUpdatedDataset();
+      let targetIndices: number[];
+      let suffix = 'all';
+      if (exportScope === 'selected' && selectedRowIndices.size > 0) {
+        targetIndices = filteredRowIndices.filter((idx) => selectedRowIndices.has(idx));
+        if (targetIndices.length === 0) targetIndices = Array.from(selectedRowIndices);
+        suffix = `selected_${targetIndices.length}`;
+      } else if (exportScope === 'filtered') {
+        targetIndices = filteredRowIndices;
+        suffix = `filtered_${targetIndices.length}`;
+      } else {
+        targetIndices = draftFeatures.map((_, idx) => idx);
+        suffix = `all_${targetIndices.length}`;
+      }
+      const subsetFeatures = targetIndices.map((idx) => draftFeatures[idx]).filter(Boolean);
+      await exportFeatureSubset(updated, subsetFeatures, exportFormat, suffix);
+    } finally {
+      setIsExportingSubset(false);
+    }
+  };
+
+  const coerceFieldValue = (rawText: string, type: AttributeField['type']): unknown => {
+    if (rawText === '') return null;
+    if (type === 'number') {
+      const parsed = Number(rawText);
+      return Number.isFinite(parsed) ? parsed : rawText;
+    }
+    if (type === 'boolean') {
+      return rawText.toLowerCase() === 'true' || rawText === '1';
+    }
+    return rawText;
   };
 
   const handleBulkReplace = () => {
@@ -307,27 +489,67 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
       return;
     }
 
+    const targetSet = new Set(targetEditRowIndices);
+    if (targetSet.size === 0) {
+      setReplaceResult(
+        isFr
+          ? 'Aucune ligne dans le périmètre sélectionné.'
+          : 'No rows in the current target scope.'
+      );
+      return;
+    }
+
     const escapedFindValue = findValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const findPattern = findValue === '' ? null : new RegExp(escapedFindValue, 'gi');
     let matchedCells = 0;
     let changedCells = 0;
 
-    const updatedFeatures = draftFeatures.map((feature) => {
+    const updatedFeatures = draftFeatures.map((feature, rowIdx) => {
+      if (!targetSet.has(rowIdx)) return feature;
+
       const currentValue = feature?.properties?.[replaceColumn];
-      if (!matchesFindValue(currentValue, findValue)) return feature;
-      matchedCells++;
-
       const currentText = getCellText(currentValue);
-      const replacedText = findPattern
-        ? currentText.replace(findPattern, () => replaceWith)
-        : replaceWith;
-      let nextValue: unknown = replacedText === '' ? null : replacedText;
+      let nextValue: unknown = currentValue;
 
-      if (replacedText !== '' && field.type === 'number') {
-        const parsed = Number(replacedText);
-        nextValue = Number.isFinite(parsed) ? parsed : replacedText;
-      } else if (replacedText !== '' && field.type === 'boolean') {
-        nextValue = replacedText.toLowerCase() === 'true' || replacedText === '1';
+      if (bulkActionMode === 'replace') {
+        if (!matchesFindValue(currentValue, findValue)) return feature;
+        matchedCells++;
+        const replacedText = findPattern
+          ? currentText.replace(findPattern, () => replaceWith)
+          : replaceWith;
+        nextValue = coerceFieldValue(replacedText, field.type);
+      } else if (bulkActionMode === 'set_value') {
+        matchedCells++;
+        nextValue = coerceFieldValue(replaceWith, field.type);
+      } else if (bulkActionMode === 'prefix_suffix') {
+        matchedCells++;
+        const combined = `${bulkPrefix}${currentText}${bulkSuffix}`;
+        nextValue = coerceFieldValue(combined, field.type);
+      } else if (bulkActionMode === 'case') {
+        matchedCells++;
+        let transformed = currentText;
+        if (bulkCaseMode === 'upper') transformed = currentText.toUpperCase();
+        else if (bulkCaseMode === 'lower') transformed = currentText.toLowerCase();
+        else if (bulkCaseMode === 'trim') transformed = currentText.trim().replace(/\s+/g, ' ');
+        else if (bulkCaseMode === 'title') {
+          transformed = currentText
+            .toLowerCase()
+            .replace(/\b\p{L}/gu, (ch) => ch.toUpperCase());
+        }
+        nextValue = coerceFieldValue(transformed, field.type);
+      } else if (bulkActionMode === 'math') {
+        const numVal = Number(currentValue);
+        const operand = Number(bulkMathOperand);
+        if (!Number.isFinite(numVal) || !Number.isFinite(operand)) return feature;
+        matchedCells++;
+        if (bulkMathOp === 'add') nextValue = numVal + operand;
+        else if (bulkMathOp === 'sub') nextValue = numVal - operand;
+        else if (bulkMathOp === 'mul') nextValue = numVal * operand;
+        else if (bulkMathOp === 'div') nextValue = operand !== 0 ? numVal / operand : numVal;
+        else if (bulkMathOp === 'round') {
+          const factor = Math.pow(10, Math.max(0, Math.min(10, Math.round(operand))));
+          nextValue = Math.round(numVal * factor) / factor;
+        }
       }
 
       if (Object.is(currentValue, nextValue)) return feature;
@@ -339,18 +561,31 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     });
 
     if (changedCells > 0) setDraftFeatures(updatedFeatures);
+    const scopeLabel =
+      editScope === 'selected'
+        ? isFr
+          ? 'lignes sélectionnées'
+          : 'selected rows'
+        : editScope === 'filtered'
+        ? isFr
+          ? 'lignes filtrées'
+          : 'filtered rows'
+        : isFr
+        ? 'toutes les lignes'
+        : 'all rows';
+
     setReplaceResult(
       changedCells > 0
         ? isFr
-          ? `${changedCells} cellule(s) remplacée(s).`
-          : `Replaced ${changedCells} cell${changedCells === 1 ? '' : 's'}.`
+          ? `${changedCells} cellule(s) modifiée(s) sur ${targetSet.size} (${scopeLabel}).`
+          : `Updated ${changedCells} cell${changedCells === 1 ? '' : 's'} across ${targetSet.size} (${scopeLabel}).`
         : matchedCells > 0
-          ? isFr
-            ? 'Correspondances trouvées, mais aucune valeur n’a changé.'
-            : 'Matches found, but no values changed.'
-          : isFr
-            ? 'Aucune correspondance trouvée dans cette colonne.'
-            : 'No matches found in this column.'
+        ? isFr
+          ? 'Correspondances trouvées, mais aucune valeur n’a changé.'
+          : 'Matches found, but no values changed.'
+        : isFr
+        ? 'Aucune correspondance trouvée dans ce périmètre.'
+        : 'No matches found in this scope.'
     );
   };
 
@@ -557,33 +792,99 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {editorTab === 'grid' && (
             <>
+              {/* Top Search, Filter, Selection & Export Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative flex-1 min-w-[240px] max-w-md">
-                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={rowSearch}
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  {/* Search Column Selector */}
+                  <select
+                    value={queryConfig.searchColumn}
                     onChange={(e) => {
-                      setRowSearch(e.target.value);
+                      setQueryConfig((prev) => ({ ...prev, searchColumn: e.target.value }));
                       setPage(0);
                     }}
-                    placeholder={isFr ? 'Filtrer les lignes...' : 'Filter rows...'}
-                    className={`w-full rounded-lg pl-8 pr-3 py-1.5 text-xs border focus:outline-none ${
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none ${
                       theme === 'light'
                         ? 'bg-white border-[#C2D2C2] text-stone-900'
-                        : 'bg-stone-900 border-stone-800 text-stone-100'
+                        : 'bg-stone-900 border-stone-800 text-stone-200'
                     }`}
-                  />
+                  >
+                    <option value="__all__">{isFr ? 'Toutes les colonnes' : 'All columns'}</option>
+                    {draftFields.map((f) => (
+                      <option key={f.name} value={f.name}>{f.name}</option>
+                    ))}
+                  </select>
+
+                  {/* Search Input */}
+                  <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={queryConfig.globalSearch}
+                      onChange={(e) => {
+                        setQueryConfig((prev) => ({ ...prev, globalSearch: e.target.value }));
+                        setPage(0);
+                      }}
+                      placeholder={isFr ? 'Rechercher dans les lignes...' : 'Search rows...'}
+                      className={`w-full rounded-lg pl-8 pr-3 py-1.5 text-xs border focus:outline-none focus:border-amber-500 ${
+                        theme === 'light'
+                          ? 'bg-white border-[#C2D2C2] text-stone-900'
+                          : 'bg-stone-900 border-stone-800 text-stone-100'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Fuzzy Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueryConfig((prev) => ({ ...prev, fuzzySearch: !prev.fuzzySearch }));
+                      setPage(0);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-mono border transition-colors cursor-pointer ${
+                      queryConfig.fuzzySearch
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
+                        : 'bg-stone-900 border-stone-700 text-stone-400 hover:text-stone-200'
+                    }`}
+                    title={isFr ? 'Recherche floue tolérant les fautes de frappe et accents' : 'Fuzzy search tolerating typos & accents'}
+                  >
+                    ~ {isFr ? 'Flou' : 'Fuzzy'}
+                  </button>
+
+                  {/* Multi-Rule Query Builder Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setShowQueryBuilder((v) => !v)}
+                    className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      showQueryBuilder || queryConfig.rules.length > 0
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
+                        : 'bg-stone-900 border-stone-700 text-stone-300 hover:bg-stone-800'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span>{isFr ? 'Filtres avancés' : 'Query Rules'}</span>
+                    {queryConfig.rules.length > 0 && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500 text-stone-950 text-[10px] font-mono font-bold">
+                        {queryConfig.rules.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setShowFindReplace((v) => !v)}
-                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border border-stone-700 bg-stone-900 hover:bg-stone-800 text-stone-200 text-xs font-semibold cursor-pointer"
+                    className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      showFindReplace
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-300 font-bold'
+                        : 'border-stone-700 bg-stone-900 hover:bg-stone-800 text-stone-200'
+                    }`}
                   >
-                    <Replace className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{isFr ? 'Rechercher & Remplacer' : 'Find & Replace'}</span>
+                    <Calculator className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      {isFr ? 'Édition en masse / Remplacer' : 'Bulk Edit / Replace'}
+                      {selectedRowIndices.size > 0 ? ` (${selectedRowIndices.size})` : ''}
+                    </span>
                   </button>
 
                   <button
@@ -597,68 +898,502 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                 </div>
               </div>
 
-              {showFindReplace && (
-                <div className="p-3 rounded-xl border border-amber-600/40 bg-amber-950/20 flex flex-wrap items-end gap-2.5 text-xs">
-                  <div>
-                    <label className="block text-[10px] font-mono text-stone-400 mb-1">
-                      {isFr ? 'Colonne cible' : 'Target column'}
-                    </label>
-                    <select
-                      value={replaceColumn}
-                      aria-label={isFr ? 'Colonne cible' : 'Target column'}
-                      onChange={(e) => {
-                        setReplaceColumn(e.target.value);
-                        setReplaceResult('');
-                      }}
-                      className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
-                    >
-                      {draftFields.map((f) => (
-                        <option key={f.name} value={f.name}>{f.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-mono text-stone-400 mb-1">
-                      {isFr ? 'Texte à chercher (vide = cellules vides)' : 'Find text (empty = blank cells)'}
-                    </label>
-                    <input
-                      type="text"
-                      value={findValue}
-                      aria-label={isFr ? 'Texte à chercher' : 'Find text'}
-                      onChange={(e) => {
-                        setFindValue(e.target.value);
-                        setReplaceResult('');
-                      }}
-                      className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-mono text-stone-400 mb-1">
-                      {isFr ? 'Remplacer par' : 'Replace with'}
-                    </label>
-                    <input
-                      type="text"
-                      value={replaceWith}
-                      aria-label={isFr ? 'Remplacer par' : 'Replace with'}
-                      onChange={(e) => {
-                        setReplaceWith(e.target.value);
-                        setReplaceResult('');
-                      }}
-                      className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
-                    />
-                  </div>
+              {/* Selection Bar & Multi-Format Export */}
+              <div className={`px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs font-mono ${
+                theme === 'light' ? 'bg-[#EBF3E8] border-[#D4DFD3] text-stone-700' : 'bg-[#101917] border-stone-800 text-stone-300'
+              }`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedRowIndices.size > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/40 font-bold flex items-center gap-1">
+                      <CheckSquare className="w-3.5 h-3.5" />
+                      <span>
+                        {selectedRowIndices.size} {isFr ? 'ligne(s) sélectionnée(s)' : 'row(s) selected'}
+                      </span>
+                    </span>
+                  )}
+
                   <button
                     type="button"
-                    onClick={handleBulkReplace}
-                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold cursor-pointer"
+                    onClick={selectAllFilteredRows}
+                    className="px-2 py-0.5 rounded border border-stone-700 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
                   >
-                    {isFr ? 'Remplacer Tout' : 'Replace All'}
+                    {isFr ? `Sélectionner filtrées (${filteredRowIndices.length})` : `Select Filtered (${filteredRowIndices.length})`}
                   </button>
+                  <button
+                    type="button"
+                    onClick={invertFilteredSelection}
+                    className="px-2 py-0.5 rounded border border-stone-700 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
+                  >
+                    {isFr ? 'Inverser' : 'Invert'}
+                  </button>
+
+                  {selectedRowIndices.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={clearRowSelection}
+                        className="px-2 py-0.5 rounded border border-stone-700 text-stone-400 hover:text-stone-200 transition-colors cursor-pointer"
+                      >
+                        {isFr ? 'Désélectionner' : 'Clear Selection'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteSelectedRows}
+                        className="flex items-center space-x-1 px-2 py-0.5 rounded border border-rose-800/60 bg-rose-950/40 text-rose-300 hover:bg-rose-900/50 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{isFr ? `Supprimer sélection (${selectedRowIndices.size})` : `Delete Selected (${selectedRowIndices.size})`}</span>
+                      </button>
+                      <label className="flex items-center space-x-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showSelectedOnly}
+                          onChange={(e) => {
+                            setShowSelectedOnly(e.target.checked);
+                            setPage(0);
+                          }}
+                          className="accent-amber-500 rounded"
+                        />
+                        <span>{isFr ? 'Afficher sélection uniquement' : 'Show selected only'}</span>
+                      </label>
+                    </>
+                  )}
+                </div>
+
+                {/* Subset Export Controls */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={exportScope}
+                    onChange={(e) => setExportScope(e.target.value as 'selected' | 'filtered' | 'all')}
+                    className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-200"
+                  >
+                    <option value="selected" disabled={selectedRowIndices.size === 0}>
+                      {isFr ? `Exporter sélection (${selectedRowIndices.size})` : `Export Selected (${selectedRowIndices.size})`}
+                    </option>
+                    <option value="filtered">
+                      {isFr ? `Exporter filtrées (${filteredRowIndices.length})` : `Export Filtered (${filteredRowIndices.length})`}
+                    </option>
+                    <option value="all">
+                      {isFr ? `Exporter tout (${draftFeatures.length})` : `Export All (${draftFeatures.length})`}
+                    </option>
+                  </select>
+
+                  <select
+                    value={exportFormat}
+                    onChange={(e) => setExportFormat(e.target.value as SupportedFormat)}
+                    className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-200"
+                  >
+                    {EXPORT_FORMAT_OPTIONS.filter((opt) => !currentSource.isNonSpatial || opt.supportsNonSpatial).map((opt) => (
+                      <option key={opt.format} value={opt.format}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={isExportingSubset}
+                    onClick={handleExportEditorSubset}
+                    className="flex items-center space-x-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{isExportingSubset ? '...' : (isFr ? 'Exporter' : 'Export')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Advanced Multi-Rule Query Builder */}
+              {showQueryBuilder && (
+                <div className="p-3 rounded-xl border border-stone-700 bg-stone-900/70 space-y-2.5 text-xs font-mono">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-amber-400 uppercase text-[10px]">
+                        {isFr ? 'Moteur de Requêtes & Filtres :' : 'Query & Filter Builder:'}
+                      </span>
+                      <select
+                        value={queryConfig.ruleLogic}
+                        onChange={(e) =>
+                          setQueryConfig((prev) => ({ ...prev, ruleLogic: e.target.value as 'AND' | 'OR' }))
+                        }
+                        className="rounded px-2 py-1 text-[11px] bg-[#0D1413] border border-stone-700 text-amber-300"
+                      >
+                        <option value="AND">{isFr ? 'Toutes les règles (ET / AND)' : 'Match ALL rules (AND)'}</option>
+                        <option value="OR">{isFr ? 'Au moins une règle (OU / OR)' : 'Match ANY rule (OR)'}</option>
+                      </select>
+                      <label className="flex items-center space-x-1 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={queryConfig.caseSensitive}
+                          onChange={(e) =>
+                            setQueryConfig((prev) => ({ ...prev, caseSensitive: e.target.checked }))
+                          }
+                          className="accent-amber-500"
+                        />
+                        <span>{isFr ? 'Sensible à la casse' : 'Case sensitive'}</span>
+                      </label>
+                      {queryConfig.fuzzySearch && (
+                        <label className="flex items-center space-x-1.5 text-[11px]">
+                          <span>{isFr ? 'Seuil flou:' : 'Fuzzy threshold:'}</span>
+                          <input
+                            type="range"
+                            min="0.6"
+                            max="0.95"
+                            step="0.05"
+                            value={queryConfig.fuzzyThreshold}
+                            onChange={(e) =>
+                              setQueryConfig((prev) => ({ ...prev, fuzzyThreshold: Number(e.target.value) }))
+                            }
+                            className="w-20 accent-amber-500"
+                          />
+                          <span className="text-amber-400">{Math.round(queryConfig.fuzzyThreshold * 100)}%</span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={addFilterRule}
+                        className="flex items-center space-x-1 px-2.5 py-1 rounded bg-amber-600 text-stone-950 font-bold text-[11px] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{isFr ? 'Ajouter critère' : 'Add Rule'}</span>
+                      </button>
+                      {queryConfig.rules.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setQueryConfig((prev) => ({ ...prev, rules: [] }))}
+                          className="px-2 py-1 rounded border border-stone-700 text-stone-400 hover:text-stone-200 text-[11px] cursor-pointer"
+                        >
+                          {isFr ? 'Effacer' : 'Clear Rules'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {queryConfig.rules.length === 0 ? (
+                    <div className="text-[11px] text-stone-400">
+                      {isFr
+                        ? 'Aucun critère actif. Ajoutez un ou plusieurs critères pour cibler précisément les lignes à sélectionner ou modifier.'
+                        : 'No filter rules active. Add one or more rules to isolate exact rows to select or edit.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {queryConfig.rules.map((rule) => (
+                        <div key={rule.id} className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={rule.field}
+                            onChange={(e) => updateFilterRule(rule.id, { field: e.target.value })}
+                            className="rounded px-2 py-1 text-[11px] bg-[#0D1413] border border-stone-700 text-stone-200"
+                          >
+                            <option value="__any__">{isFr ? 'N’importe quelle colonne' : 'Any Column'}</option>
+                            {draftFields.map((f) => (
+                              <option key={f.name} value={f.name}>
+                                {f.name} ({f.type})
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={rule.operator}
+                            onChange={(e) =>
+                              updateFilterRule(rule.id, { operator: e.target.value as FilterOperator })
+                            }
+                            className="rounded px-2 py-1 text-[11px] bg-[#0D1413] border border-stone-700 text-amber-300"
+                          >
+                            <option value="contains">{isFr ? 'Contient' : 'Contains'}</option>
+                            <option value="not_contains">{isFr ? 'Ne contient pas' : 'Does not contain'}</option>
+                            <option value="equals">{isFr ? 'Égal à (=)' : 'Equals (=)'}</option>
+                            <option value="not_equals">{isFr ? 'Différent de (≠)' : 'Not equal (≠)'}</option>
+                            <option value="starts_with">{isFr ? 'Commence par' : 'Starts with'}</option>
+                            <option value="ends_with">{isFr ? 'Se termine par' : 'Ends with'}</option>
+                            <option value="fuzzy">{isFr ? 'Correspondance floue (~)' : 'Fuzzy match (~)'}</option>
+                            <option value="gt">{isFr ? 'Supérieur à (>)' : 'Greater than (>)'}</option>
+                            <option value="gte">{isFr ? 'Supérieur ou égal (≥)' : 'Greater or equal (≥)'}</option>
+                            <option value="lt">{isFr ? 'Inférieur à (<)' : 'Less than (<)'}</option>
+                            <option value="lte">{isFr ? 'Inférieur ou égal (≤)' : 'Less or equal (≤)'}</option>
+                            <option value="regex">{isFr ? 'Expression régulière (Regex)' : 'Regular Expression (Regex)'}</option>
+                            <option value="is_empty">{isFr ? 'Est vide / NULL' : 'Is Empty / NULL'}</option>
+                            <option value="is_not_empty">{isFr ? 'N’est pas vide' : 'Is Not Empty'}</option>
+                          </select>
+
+                          {rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty' && (
+                            <input
+                              type="text"
+                              value={rule.value}
+                              onChange={(e) => updateFilterRule(rule.id, { value: e.target.value })}
+                              placeholder={isFr ? 'Valeur à chercher...' : 'Value to match...'}
+                              className="rounded px-2.5 py-1 text-[11px] bg-[#0D1413] border border-stone-700 text-stone-100 flex-1 min-w-[150px]"
+                            />
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => removeFilterRule(rule.id)}
+                            className="p-1 rounded hover:bg-rose-950/60 text-stone-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Scoped Bulk Edit & Find/Replace Panel (Applies to Selected Rows Only, Filtered Rows, or All Rows) */}
+              {showFindReplace && (
+                <div className="p-3.5 rounded-xl border border-amber-600/40 bg-amber-950/20 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-500/20">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold uppercase text-[11px] text-amber-400">
+                        {isFr ? 'Périmètre des modifications :' : 'Apply edits to:'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={selectedRowIndices.size === 0}
+                        onClick={() => setEditScope('selected')}
+                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
+                          editScope === 'selected'
+                            ? 'bg-amber-500 text-stone-950 font-bold border-amber-400'
+                            : 'bg-stone-900 text-stone-300 border-stone-700'
+                        }`}
+                      >
+                        {isFr
+                          ? `Lignes sélectionnées uniquement (${selectedRowIndices.size})`
+                          : `Selected Rows Only (${selectedRowIndices.size})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditScope('filtered')}
+                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition-colors cursor-pointer ${
+                          editScope === 'filtered'
+                            ? 'bg-amber-500 text-stone-950 font-bold border-amber-400'
+                            : 'bg-stone-900 text-stone-300 border-stone-700'
+                        }`}
+                      >
+                        {isFr
+                          ? `Lignes filtrées (${filteredRowIndices.length})`
+                          : `Filtered Rows (${filteredRowIndices.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditScope('all')}
+                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition-colors cursor-pointer ${
+                          editScope === 'all'
+                            ? 'bg-amber-500 text-stone-950 font-bold border-amber-400'
+                            : 'bg-stone-900 text-stone-300 border-stone-700'
+                        }`}
+                      >
+                        {isFr
+                          ? `Toutes les lignes (${draftFeatures.length})`
+                          : `All Rows (${draftFeatures.length})`}
+                      </button>
+                    </div>
+
+                    {/* Operation Type Switcher */}
+                    <div className="flex items-center space-x-1.5">
+                      <span className="text-[10px] font-mono text-stone-400 uppercase">
+                        {isFr ? 'Mode :' : 'Mode:'}
+                      </span>
+                      <select
+                        value={bulkActionMode}
+                        onChange={(e) => {
+                          setBulkActionMode(e.target.value as typeof bulkActionMode);
+                          setReplaceResult('');
+                        }}
+                        className="rounded-lg px-2.5 py-1 bg-stone-900 border border-stone-700 text-amber-300 font-mono text-xs"
+                      >
+                        <option value="replace">{isFr ? 'Rechercher & Remplacer' : 'Find & Replace'}</option>
+                        <option value="set_value">{isFr ? 'Affecter une valeur fixe' : 'Set Constant Value'}</option>
+                        <option value="prefix_suffix">{isFr ? 'Ajouter Préfixe / Suffixe' : 'Add Prefix / Suffix'}</option>
+                        <option value="case">{isFr ? 'Casse & Nettoyage texte' : 'Text Case & Trim'}</option>
+                        <option value="math">{isFr ? 'Calcul numérique (+, -, ×, ÷)' : 'Math Operation (+, -, ×, ÷)'}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                        {isFr ? 'Colonne cible' : 'Target column'}
+                      </label>
+                      <select
+                        value={replaceColumn}
+                        aria-label={isFr ? 'Colonne cible' : 'Target column'}
+                        onChange={(e) => {
+                          setReplaceColumn(e.target.value);
+                          setReplaceResult('');
+                        }}
+                        className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                      >
+                        {draftFields.map((f) => (
+                          <option key={f.name} value={f.name}>
+                            {f.name} ({f.type})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {bulkActionMode === 'replace' && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Texte à chercher (vide = cellules vides)' : 'Find text (empty = blank cells)'}
+                          </label>
+                          <input
+                            type="text"
+                            value={findValue}
+                            aria-label={isFr ? 'Texte à chercher' : 'Find text'}
+                            onChange={(e) => {
+                              setFindValue(e.target.value);
+                              setReplaceResult('');
+                            }}
+                            className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Remplacer par' : 'Replace with'}
+                          </label>
+                          <input
+                            type="text"
+                            value={replaceWith}
+                            aria-label={isFr ? 'Remplacer par' : 'Replace with'}
+                            onChange={(e) => {
+                              setReplaceWith(e.target.value);
+                              setReplaceResult('');
+                            }}
+                            className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {bulkActionMode === 'set_value' && (
+                      <div className="flex-1 min-w-[200px]">
+                        <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                          {isFr ? 'Nouvelle valeur (vide = NULL)' : 'New value (empty = NULL)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={replaceWith}
+                          onChange={(e) => {
+                            setReplaceWith(e.target.value);
+                            setReplaceResult('');
+                          }}
+                          placeholder={isFr ? 'Valeur à appliquer...' : 'Value to assign...'}
+                          className="w-full rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                        />
+                      </div>
+                    )}
+
+                    {bulkActionMode === 'prefix_suffix' && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Préfixe' : 'Prefix'}
+                          </label>
+                          <input
+                            type="text"
+                            value={bulkPrefix}
+                            onChange={(e) => setBulkPrefix(e.target.value)}
+                            className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Suffixe' : 'Suffix'}
+                          </label>
+                          <input
+                            type="text"
+                            value={bulkSuffix}
+                            onChange={(e) => setBulkSuffix(e.target.value)}
+                            className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {bulkActionMode === 'case' && (
+                      <div>
+                        <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                          {isFr ? 'Transformation' : 'Transformation'}
+                        </label>
+                        <select
+                          value={bulkCaseMode}
+                          onChange={(e) => setBulkCaseMode(e.target.value as typeof bulkCaseMode)}
+                          className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                        >
+                          <option value="upper">{isFr ? 'MAJUSCULES (UPPERCASE)' : 'UPPERCASE'}</option>
+                          <option value="lower">{isFr ? 'minuscules (lowercase)' : 'lowercase'}</option>
+                          <option value="title">{isFr ? 'Nom Propre (Title Case)' : 'Title Case'}</option>
+                          <option value="trim">{isFr ? 'Supprimer espaces superflus (Trim)' : 'Trim extra spaces'}</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {bulkActionMode === 'math' && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Opération' : 'Operation'}
+                          </label>
+                          <select
+                            value={bulkMathOp}
+                            onChange={(e) => setBulkMathOp(e.target.value as typeof bulkMathOp)}
+                            className="rounded-lg px-2.5 py-1.5 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          >
+                            <option value="add">{isFr ? 'Additionner (+)' : 'Add (+)'}</option>
+                            <option value="sub">{isFr ? 'Soustraire (-)' : 'Subtract (-)'}</option>
+                            <option value="mul">{isFr ? 'Multiplier (×)' : 'Multiply (×)'}</option>
+                            <option value="div">{isFr ? 'Diviser (÷)' : 'Divide (÷)'}</option>
+                            <option value="round">{isFr ? 'Arrondir à N décimales' : 'Round to N decimals'}</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-stone-400 mb-1">
+                            {isFr ? 'Valeur / Décimales' : 'Value / Decimals'}
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={bulkMathOperand}
+                            onChange={(e) => setBulkMathOperand(e.target.value)}
+                            className="rounded-lg px-2.5 py-1.5 w-28 bg-stone-900 border border-stone-700 text-stone-100 font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleBulkReplace}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold cursor-pointer"
+                    >
+                      {editScope === 'selected'
+                        ? isFr
+                          ? `Appliquer aux ${selectedRowIndices.size} sélectionnées`
+                          : `Apply to ${selectedRowIndices.size} Selected`
+                        : editScope === 'filtered'
+                        ? isFr
+                          ? `Appliquer aux ${filteredRowIndices.length} filtrées`
+                          : `Apply to ${filteredRowIndices.length} Filtered`
+                        : isFr
+                        ? 'Appliquer à Tout'
+                        : 'Apply to All'}
+                    </button>
+                  </div>
+
                   <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400" aria-live="polite">
                     <span>
-                      {isFr
-                        ? `${matchingReplaceCells} cellule(s) correspondante(s) dans cette colonne.`
-                        : `${matchingReplaceCells} matching cell${matchingReplaceCells === 1 ? '' : 's'} in this column.`}
+                      {bulkActionMode === 'replace'
+                        ? isFr
+                          ? `${matchingReplaceCells} cellule(s) correspondante(s) sur ${targetEditRowIndices.length} ligne(s) ciblée(s).`
+                          : `${matchingReplaceCells} matching cell${matchingReplaceCells === 1 ? '' : 's'} across ${targetEditRowIndices.length} target row${targetEditRowIndices.length === 1 ? '' : 's'}.`
+                        : isFr
+                        ? `${targetEditRowIndices.length} ligne(s) ciblée(s) pour la modification.`
+                        : `${targetEditRowIndices.length} row${targetEditRowIndices.length === 1 ? '' : 's'} targeted for update.`}
                     </span>
                     {replaceResult && (
                       <span role="status" className="font-semibold text-amber-300">
@@ -673,21 +1408,72 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                 <table className="w-full text-left text-xs font-mono border-collapse">
                   <thead className="bg-stone-900/90 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                     <tr>
+                      <th className="py-2 px-3 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={
+                            visibleIndices.length > 0 &&
+                            visibleIndices.every((idx) => selectedRowIndices.has(idx))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedRowIndices((prev) => {
+                                const next = new Set(prev);
+                                visibleIndices.forEach((idx) => next.add(idx));
+                                return next;
+                              });
+                            } else {
+                              setSelectedRowIndices((prev) => {
+                                const next = new Set(prev);
+                                visibleIndices.forEach((idx) => next.delete(idx));
+                                return next;
+                              });
+                            }
+                          }}
+                          className="accent-amber-500 rounded cursor-pointer"
+                          aria-label={isFr ? 'Sélectionner la page' : 'Select page rows'}
+                        />
+                      </th>
                       <th className="py-2 px-3 w-12 text-center">#</th>
-                      {draftFields.map((f) => (
-                        <th key={f.name} className="py-2 px-3 min-w-[140px]">
-                          <div className="flex items-center space-x-1">
-                            <span className={f.name === draftPk ? 'text-amber-400 font-bold' : 'text-stone-200'}>
-                              {f.name}
-                            </span>
-                            {f.name === draftPk && (
-                              <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                                PK
+                      {draftFields.map((f) => {
+                        const isSorted = queryConfig.sortField === f.name;
+                        return (
+                          <th
+                            key={f.name}
+                            onClick={() => toggleSortField(f.name)}
+                            className="py-2 px-3 min-w-[140px] cursor-pointer select-none hover:bg-amber-500/10 transition-colors"
+                            title={isFr ? 'Cliquer pour trier' : 'Click to sort'}
+                          >
+                            <div className="flex items-center space-x-1">
+                              <span
+                                className={
+                                  isSorted
+                                    ? 'text-amber-400 font-bold underline'
+                                    : f.name === draftPk
+                                    ? 'text-amber-400 font-bold'
+                                    : 'text-stone-200'
+                                }
+                              >
+                                {f.name}
                               </span>
-                            )}
-                          </div>
-                        </th>
-                      ))}
+                              {f.name === draftPk && (
+                                <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                                  PK
+                                </span>
+                              )}
+                              {isSorted ? (
+                                queryConfig.sortDirection === 'asc' ? (
+                                  <ArrowUp className="w-3 h-3 text-amber-400" />
+                                ) : (
+                                  <ArrowDown className="w-3 h-3 text-amber-400" />
+                                )
+                              ) : (
+                                <ArrowUpDown className="w-3 h-3 text-stone-600" />
+                              )}
+                            </div>
+                          </th>
+                        );
+                      })}
                       {!currentSource.isNonSpatial && (
                         <th className="py-2 px-3 min-w-[150px]">
                           {isFr ? 'Géométrie' : 'Geometry'}
@@ -701,8 +1487,25 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                       const feat = draftFeatures[rowIdx];
                       const props = feat?.properties || {};
                       const geom = feat?.geometry;
+                      const isSelected = selectedRowIndices.has(rowIdx);
                       return (
-                        <tr key={`row-${rowIdx}`} className="hover:bg-white/[0.02]">
+                        <tr
+                          key={`row-${rowIdx}`}
+                          className={
+                            isSelected
+                              ? 'bg-amber-500/15 hover:bg-amber-500/20'
+                              : 'hover:bg-white/[0.02]'
+                          }
+                        >
+                          <td className="py-1.5 px-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleRowSelection(rowIdx)}
+                              className="accent-amber-500 rounded cursor-pointer"
+                              aria-label={`Select row ${rowIdx + 1}`}
+                            />
+                          </td>
                           <td className="py-1.5 px-3 text-center text-stone-500">{rowIdx + 1}</td>
                           {draftFields.map((f) => {
                             const val = props[f.name];
@@ -759,7 +1562,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                     {visibleIndices.length === 0 && (
                       <tr>
                         <td
-                          colSpan={draftFields.length + (currentSource.isNonSpatial ? 2 : 3)}
+                          colSpan={draftFields.length + (currentSource.isNonSpatial ? 3 : 4)}
                           className="py-8 text-center text-stone-500"
                         >
                           {isFr ? 'Aucun enregistrement trouvé.' : 'No rows found.'}
