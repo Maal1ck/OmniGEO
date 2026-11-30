@@ -20,6 +20,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import licenseIssuer from '../electron/license-manager/issuer.cjs';
+
+const {issueLicense: createLicense, writeLicenseFile} = licenseIssuer;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -170,89 +173,43 @@ function setTrialDays(flags) {
 }
 
 function issueLicense(flags) {
-  const tier = String(flags.tier || '').toLowerCase();
-  if (!['trial', 'annual', 'lifetime'].includes(tier)) {
-    console.error('Invalid or missing --tier. Must be one of: trial, annual, lifetime');
-    process.exit(1);
-  }
-
-  const machineId = String(flags.machine || '').trim().toUpperCase();
-  if (!machineId || (machineId !== '*' && !/^OMNI-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/.test(machineId))) {
-    console.error('Invalid or missing --machine. Expected OMNI-XXXX-XXXX-XXXX or "*" for personal master key.');
-    process.exit(1);
-  }
-
-  const customer = String(flags.customer || '').trim();
-  if (!customer) {
-    console.error('Missing --customer "<Customer or Organization Name>"');
-    process.exit(1);
-  }
-
   const privateKeyPath = flags['private-key'] ? path.resolve(flags['private-key']) : DEFAULT_PRIVATE_KEY_PATH;
   if (!fs.existsSync(privateKeyPath)) {
     console.error(`Private key not found at ${privateKeyPath}. Run "npm run license:init-keys" first.`);
     process.exit(1);
   }
 
-  const now = new Date();
-  let expiresAt = null;
-  if (tier === 'trial') {
-    const days = Math.max(1, Number(flags.days || 14));
-    expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
-  } else if (tier === 'annual') {
-    const days = Math.max(1, Number(flags.days || 365));
-    expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+  let license;
+  try {
+    license = createLicense({
+      tier: flags.tier,
+      machineId: flags.machine,
+      customer: flags.customer,
+      email: flags.email,
+      days: flags.days,
+      privateKeyPem: fs.readFileSync(privateKeyPath, 'utf8'),
+    });
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
   }
-
-  const shortRand = crypto.randomBytes(3).toString('hex').toUpperCase();
-  const licenseId = `LIC-${now.getUTCFullYear()}-${shortRand}`;
-
-  const payload = {
-    v: 1,
-    licenseId,
-    tier,
-    customer,
-    ...(flags.email ? {email: String(flags.email).trim()} : {}),
-    machineId,
-    issuedAt: now.toISOString(),
-    expiresAt,
-  };
-
-  const payloadB64 = toBase64Url(JSON.stringify(payload));
-  const privateKeyPem = fs.readFileSync(privateKeyPath, 'utf8');
-  const signature = crypto.sign(null, Buffer.from(payloadB64, 'utf8'), privateKeyPem);
-  const licenseKey = `${LICENSE_PREFIX}.${payloadB64}.${toBase64Url(signature)}`;
 
   console.log('\n============================================================');
   console.log('OMNIGEO OFFLINE LICENSE ISSUED');
   console.log('============================================================');
-  console.log(`License ID : ${licenseId}`);
-  console.log(`Tier       : ${tier.toUpperCase()}${expiresAt ? '' : ' (INDEFINITE)'}`);
-  console.log(`Customer   : ${customer}`);
-  console.log(`Machine ID : ${machineId === '*' ? '* (MASTER — ANY DESKTOP)' : machineId}`);
-  console.log(`Issued At  : ${payload.issuedAt}`);
-  console.log(`Expires At : ${expiresAt || 'Never'}`);
+  console.log(`License ID : ${license.licenseId}`);
+  console.log(`Tier       : ${license.tier.toUpperCase()}${license.expiresAt ? '' : ' (INDEFINITE)'}`);
+  console.log(`Customer   : ${license.customer}`);
+  console.log(`Machine ID : ${license.machineId === '*' ? '* (MASTER — ANY DESKTOP)' : license.machineId}`);
+  console.log(`Issued At  : ${license.issuedAt}`);
+  console.log(`Expires At : ${license.expiresAt || 'Never'}`);
   console.log('------------------------------------------------------------');
-  console.log(licenseKey);
+  console.log(license.licenseKey);
   console.log('============================================================\n');
 
   if (flags.out) {
     const outPath = path.resolve(flags.out);
-    const fileContent = JSON.stringify(
-      {
-        product: 'OmniGeo Desktop',
-        licenseId,
-        tier,
-        customer,
-        machineId,
-        issuedAt: payload.issuedAt,
-        expiresAt,
-        licenseKey,
-      },
-      null,
-      2
-    );
-    fs.writeFileSync(outPath, fileContent, 'utf8');
+    writeLicenseFile(license, outPath);
     console.log(`Saved license file to: ${outPath}`);
   }
 }

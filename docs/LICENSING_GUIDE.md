@@ -24,6 +24,16 @@ What this does:
 
 When a user installs OmniGeo Desktop, the activation screen displays their unique **Machine ID** (for example: `OMNI-7F3A-9C12-4B8E`).
 
+### Standalone License Manager (Windows)
+
+You can issue licenses from the **OmniGeo License Manager** desktop app without opening VS Code:
+
+1. Build the installer once on your development computer with `npm run dist:license-manager:win`. The installer is written to `release/license-manager/`.
+2. Install and open **OmniGeo License Manager**. Choose your existing `.license-secrets/omnigeo-private.pem`, then enter the customer's Machine ID, name, tier, and (if needed) duration. The app saves a `.omnigeo-lic` file that can be sent to the customer, and lets you copy the activation key.
+3. Keep the private signing key in a secure backup. The license manager installer does **not** contain a private key.
+
+For local development, run `npm run license-manager`. If you create a new key pair in the app, export its public key and configure that public key in `electron/licensePublicKey.cjs` before rebuilding OmniGeo; licenses signed by a different key will not activate in the existing build.
+
 ### A. Free Trial License
 Users can either click **"Start 14-Day Free Trial"** directly offline on first launch (one-time per computer), **OR** you can issue a custom signed trial (e.g. 30 days) for a specific client:
 

@@ -18,6 +18,9 @@
     "license:set-trial": "node scripts/license-cli.mjs set-trial",
     "license:issue": "node scripts/license-cli.mjs issue",
     "license:verify": "node scripts/license-cli.mjs verify",
+    "license-manager": "electron electron/license-manager",
+    "dist:license-manager:win": "electron-builder --projectDir electron/license-manager --win --config ../../electron-builder-license-manager.json",
+    "test:license-manager": "node --test tests/license-issuer.test.cjs",
     "electron:start": "npm run generate:crs && npx vite build --base=./ && npx electron .",
     "dist:win": "npm run generate:crs && npx vite build --base=./ && npx electron-builder --win",
     "dist:mac": "npm run generate:crs && npx vite build --base=./ && npx electron-builder --mac"

@@ -1,0 +1,22 @@
+{
+  "appId": "com.omnigeo.license-manager",
+  "productName": "OmniGeo License Manager",
+  "directories": {
+    "output": "../../release/license-manager"
+  },
+  "files": ["**/*", "!*.omnigeo-lic", "!*.pem", "!node_modules/**/*"],
+  "electronVersion": "45.5.0",
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true
+  }
+}

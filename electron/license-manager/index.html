@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0d1413" />
+    <title>OmniGeo License Manager</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand-mark">OG</div>
+        <div>
+          <p class="eyebrow">OFFLINE LICENSING</p>
+          <h1>License Manager</h1>
+          <p class="subtitle">Create signed OmniGeo desktop licenses on this computer.</p>
+        </div>
+      </header>
+
+      <section class="card key-card">
+        <div class="section-heading">
+          <div>
+            <p class="step">01 / SIGNING KEY</p>
+            <h2>Choose your signing key</h2>
+          </div>
+          <span id="key-state" class="badge">No key selected</span>
+        </div>
+        <p class="muted">Use the private key that matches the public key embedded in your OmniGeo app.</p>
+        <div class="button-row">
+          <button id="select-key" class="button secondary" type="button">Choose private key</button>
+          <button id="create-key" class="button secondary" type="button">Create new key pair</button>
+        </div>
+        <p id="key-path" class="path-text" aria-live="polite"></p>
+        <div id="new-key-note" class="note hidden">
+          This is a new key pair. Export its public key and configure it in OmniGeo before issuing licenses
+          for that build. Keep the private key backed up and secret.
+          <button id="export-public" class="text-button" type="button">Export public key</button>
+        </div>
+      </section>
+
+      <form id="license-form" class="card">
+        <div class="section-heading">
+          <div>
+            <p class="step">02 / LICENSE DETAILS</p>
+            <h2>Create a license</h2>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>License tier</span>
+            <select id="tier" name="tier">
+              <option value="trial">Trial</option>
+              <option value="annual" selected>Annual</option>
+              <option value="lifetime">Lifetime</option>
+            </select>
+          </label>
+          <label id="duration-field" class="field">
+            <span>Duration in days</span>
+            <input id="days" name="days" type="number" min="1" step="1" value="365" />
+          </label>
+          <label class="field full">
+            <span>Machine ID</span>
+            <input id="machine" name="machine" type="text" placeholder="OMNI-7F3A-9C12-4B8E or *" autocomplete="off" required />
+            <small>Get the ID from the OmniGeo activation screen. Use * for any machine.</small>
+          </label>
+          <label class="field full">
+            <span>Customer or organization</span>
+            <input id="customer" name="customer" type="text" maxlength="160" placeholder="Organization name" required />
+          </label>
+          <label class="field full">
+            <span>Email <em>(optional)</em></span>
+            <input id="email" name="email" type="email" maxlength="254" placeholder="contact@example.com" />
+          </label>
+        </div>
+
+        <button id="issue" class="button primary" type="submit">Create and save license</button>
+        <p id="form-message" class="message" aria-live="polite"></p>
+      </form>
+
+      <section id="result" class="card result hidden">
+        <div class="section-heading">
+          <div>
+            <p class="step">LICENSE CREATED</p>
+            <h2 id="result-title">License saved</h2>
+          </div>
+          <button id="copy-key" class="button secondary small" type="button">Copy key</button>
+        </div>
+        <p id="saved-path" class="path-text"></p>
+        <label class="field">
+          <span>Activation key</span>
+          <textarea id="license-key" rows="4" readonly></textarea>
+        </label>
+        <p id="copy-message" class="message" aria-live="polite"></p>
+      </section>
+
+      <footer>All signing happens locally. Your private key is never included in the license file.</footer>
+    </main>
+    <script src="./renderer.js"></script>
+  </body>
+</html>

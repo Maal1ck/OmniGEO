@@ -1,0 +1,7 @@
+{
+  "name": "omnigeo-license-manager",
+  "version": "1.0.1",
+  "description": "Standalone offline license manager for OmniGeo Desktop.",
+  "author": "OmniGeo by Maodo",
+  "main": "main.cjs"
+}
