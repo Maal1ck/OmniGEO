@@ -38,13 +38,21 @@ import { RelationshipMapperModal } from './components/RelationshipMapperModal';
 import { GdbEditorModal } from './components/GdbEditorModal';
 import { DataCleaningAuditModal } from './components/DataCleaningAuditModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
-import { DiscoveredGdbRelationship } from './core/fileGdbEngine';
+import { DiscoveredGdbRelationship, exportDatasetsToFileGdbZip } from './core/fileGdbEngine';
 import { generateAutoHarmonizerRules, applySchemaHarmonization } from './core/schemaHarmonizer';
 import { createMultiLayerGeoPackage, generateQgisProjectXml, bundleConsolidatedHandoff } from './core/multiLayerGpkg';
 import { generateQAQCReportData } from './core/auditCertificate';
 import { appendSurfaceColumnToDataset, SurfaceUnit } from './core/spatialAnalytics';
 import { LicenseStatus, fetchLicenseStatus, isElectronDesktopRuntime } from './core/licenseClient';
 import { useTheme } from './core/theme';
+import { getCRSByCode } from './core/crsDefinitions';
+import { computeGeoJSONBounds, detectGeometryType } from './core/geometryValidation';
+
+function getCombinedContainerFileName(format: 'geopackage' | 'filegdb', name: string): string {
+  const extension = format === 'geopackage' ? '.gpkg' : '.gdb.zip';
+  const baseName = name.trim().replace(/(?:\.gdb\.zip|\.gdb|\.gpkg)$/i, '') || 'consolidated_delivery';
+  return `${baseName}${extension}`;
+}
 
 export default function App() {
   const { theme } = useTheme();
@@ -70,8 +78,9 @@ export default function App() {
 
   // Advanced Groundbreaking Feature States
   const [consolidationSettings, setConsolidationSettings] = useState<ConsolidationSettings>({
-    consolidateToSingleGeoPackage: false,
-    packageFileName: 'consolidated_delivery.gpkg',
+    consolidateToSingleContainer: false,
+    containerFormat: 'geopackage',
+    containerFileName: 'consolidated_delivery.gpkg',
     generateQgisProject: true,
   });
 
@@ -83,7 +92,7 @@ export default function App() {
 
   const [qaqcReport, setQaqcReport] = useState<QAQCReportData | null>(null);
   const [consolidatedHandoffBlob, setConsolidatedHandoffBlob] = useState<Blob | null>(null);
-  const [consolidatedGeoPackageBlob, setConsolidatedGeoPackageBlob] = useState<Blob | null>(null);
+  const [consolidatedContainerBlob, setConsolidatedContainerBlob] = useState<Blob | null>(null);
   const [consolidationError, setConsolidationError] = useState<string | null>(null);
 
   // Batch execution & jobs
@@ -319,7 +328,7 @@ export default function App() {
     if (initialJobs.length === 0) return;
 
     setConsolidatedHandoffBlob(null);
-    setConsolidatedGeoPackageBlob(null);
+    setConsolidatedContainerBlob(null);
     setConsolidationError(null);
     setJobs(allCurrentJobs);
     setIsProcessing(true);
@@ -389,42 +398,67 @@ export default function App() {
     const report = await generateQAQCReportData(updatedJobs, datasets, durationSec);
     setQaqcReport(report);
 
-    // Feature 3: Multi-Layer GeoPackage Consolidation & QGIS Handoff
-    if (consolidationSettings.consolidateToSingleGeoPackage) {
+    // Add a combined container alongside the individual job outputs.
+    if (consolidationSettings.consolidateToSingleContainer) {
       try {
         const layers = updatedJobs
-          .filter(j => j.outputGeojson)
+          .filter(j => j.outputBlob && j.outputGeojson)
           .map(j => ({
+            job: j,
             name: j.layerName,
             geojson: j.outputGeojson,
           }));
 
         if (layers.length > 0) {
-          const multiGpkgBlob = await createMultiLayerGeoPackage(layers, settings.targetCRS);
-          setConsolidatedGeoPackageBlob(multiGpkgBlob);
-          if (consolidationSettings.generateQgisProject) {
-            const layerNames = layers.map(l => l.name);
-            const qgsXml = generateQgisProjectXml(consolidationSettings.packageFileName, layerNames, settings.targetCRS);
-            const bundleZip = await bundleConsolidatedHandoff(
-              multiGpkgBlob,
-              consolidationSettings.packageFileName,
-              qgsXml,
-              'OmniGeo_Project'
-            );
-            setConsolidatedHandoffBlob(bundleZip);
+          if (consolidationSettings.containerFormat === 'geopackage') {
+            const multiGpkgBlob = await createMultiLayerGeoPackage(layers, settings.targetCRS);
+            setConsolidatedContainerBlob(multiGpkgBlob);
+            if (consolidationSettings.generateQgisProject) {
+              const layerNames = layers.map(l => l.name);
+              const gpkgName = getCombinedContainerFileName('geopackage', consolidationSettings.containerFileName);
+              const qgsXml = generateQgisProjectXml(gpkgName, layerNames, settings.targetCRS);
+              const bundleZip = await bundleConsolidatedHandoff(
+                multiGpkgBlob,
+                gpkgName,
+                qgsXml,
+                'OmniGeo_Project'
+              );
+              setConsolidatedHandoffBlob(bundleZip);
+            }
+          } else {
+            const gdbDatasets = layers.map(({ job, name, geojson }) => {
+              const source = datasets.find(dataset => dataset.id === job.datasetId);
+              if (!source) throw new Error(`Source dataset for "${name}" is no longer available.`);
+              const outputCRSCode = job.crsMode === 'preserve'
+                ? source.detectedCRS?.code
+                : job.targetCRS;
+              return {
+                ...source,
+                name,
+                geojson,
+                featureCount: geojson.features?.length || 0,
+                geometryType: detectGeometryType(geojson),
+                detectedCRS: outputCRSCode ? getCRSByCode(outputCRSCode) || source.detectedCRS : source.detectedCRS,
+                bounds: computeGeoJSONBounds(geojson),
+              };
+            });
+            const baseName = getCombinedContainerFileName('filegdb', consolidationSettings.containerFileName)
+              .replace(/\.gdb\.zip$/i, '');
+            const gdbBlob = await exportDatasetsToFileGdbZip(gdbDatasets, baseName);
+            setConsolidatedContainerBlob(gdbBlob);
           }
         } else {
-          setConsolidationError('No completed datasets were available to combine into a GeoPackage.');
+          setConsolidationError('No completed dataset files were available to combine into a container.');
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        console.error('Could not complete the consolidated GeoPackage export:', err);
-        setConsolidationError(`Could not complete the consolidated GeoPackage export: ${message}`);
+        console.error('Could not complete the combined container export:', err);
+        setConsolidationError(`Could not complete the combined container export: ${message}`);
       }
     }
   };
 
-  // Download Consolidated GeoPackage + QGIS project bundle
+  // Download the combined container and optional QGIS project bundle
   const handleDownloadConsolidatedHandoff = () => {
     if (!consolidatedHandoffBlob) return;
     const url = URL.createObjectURL(consolidatedHandoffBlob);
@@ -437,11 +471,13 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadConsolidatedGeoPackage = () => {
-    if (!consolidatedGeoPackageBlob) return;
-    const baseName = consolidationSettings.packageFileName.trim() || 'consolidated_delivery.gpkg';
-    const fileName = baseName.toLowerCase().endsWith('.gpkg') ? baseName : `${baseName}.gpkg`;
-    const url = URL.createObjectURL(consolidatedGeoPackageBlob);
+  const handleDownloadConsolidatedContainer = () => {
+    if (!consolidatedContainerBlob) return;
+    const fileName = getCombinedContainerFileName(
+      consolidationSettings.containerFormat,
+      consolidationSettings.containerFileName
+    );
+    const url = URL.createObjectURL(consolidatedContainerBlob);
     const a = document.createElement('a');
     a.href = url;
     a.download = fileName;
@@ -650,9 +686,6 @@ export default function App() {
             datasets={datasets}
             onSelectDataset={(d) => setSelectedDatasetId(d.id)}
             processedJob={processedJobForPreview}
-            onCalculateSurfaces={handleCalculateSurfaces}
-            onOpenAggregationModal={() => setIsAggregationModalOpen(true)}
-            onOpenTableEditor={handleOpenGdbEditor}
             isOverlayOpen={isCRSModalOpen || isCommandPaletteOpen || isPythonModalOpen || isDoctorOpen || isHarmonizerOpen || isCertificateOpen || isAggregationModalOpen || isRelationshipMapperOpen || isGdbEditorOpen || isDataCleaningOpen}
           />
         )}
@@ -670,8 +703,9 @@ export default function App() {
             hasCertificate={!!qaqcReport}
             onDownloadConsolidated={handleDownloadConsolidatedHandoff}
             hasConsolidated={!!consolidatedHandoffBlob}
-            onDownloadGeoPackage={handleDownloadConsolidatedGeoPackage}
-            hasGeoPackage={!!consolidatedGeoPackageBlob}
+            onDownloadContainer={handleDownloadConsolidatedContainer}
+            hasContainer={!!consolidatedContainerBlob}
+            containerFormat={consolidationSettings.containerFormat}
             consolidationError={consolidationError}
           />
         )}
@@ -709,7 +743,7 @@ export default function App() {
         onSetFormat={(fmt) => setSettings(s => ({ ...s, targetFormat: fmt }))}
         onSetCRS={(code) => setSettings(s => ({ ...s, targetCRS: code }))}
         onToggleDryRun={() => setSettings(s => ({ ...s, isDryRun: !s.isDryRun }))}
-        onClearDatasets={() => { setDatasets([]); setSelectedDatasetId(null); setJobs([]); setConsolidatedHandoffBlob(null); setQaqcReport(null); }}
+        onClearDatasets={() => { setDatasets([]); setSelectedDatasetId(null); setJobs([]); setConsolidatedHandoffBlob(null); setConsolidatedContainerBlob(null); setQaqcReport(null); }}
         onOpenPythonModal={() => setIsPythonModalOpen(true)}
         onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
         onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}

@@ -226,8 +226,9 @@ export interface SchemaHarmonizerConfig {
 }
 
 export interface ConsolidationSettings {
-  consolidateToSingleGeoPackage: boolean;
-  packageFileName: string;
+  consolidateToSingleContainer: boolean;
+  containerFormat: 'geopackage' | 'filegdb';
+  containerFileName: string;
   generateQgisProject: boolean;
 }
 

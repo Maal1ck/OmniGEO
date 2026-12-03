@@ -200,7 +200,12 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       cliCommand: `ogr2ogr -f "GPKG" -update -append consolidated.gpkg input1.geojson -nln layer_1`,
       actionLabel: t.craft.gpkgBundleBtn,
       onExecute: () => {
-        setConsolidationSettings(s => ({ ...s, consolidateToSingleGeoPackage: true, generateQgisProject: true }));
+        setConsolidationSettings(s => ({
+          ...s,
+          consolidateToSingleContainer: true,
+          containerFormat: 'geopackage',
+          generateQgisProject: true,
+        }));
         setSettings(s => ({ ...s, targetFormat: 'geopackage' }));
         setActiveTab('lab');
         showToast(t.craft.gpkgBundleToast);

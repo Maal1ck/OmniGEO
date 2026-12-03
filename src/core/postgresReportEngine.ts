@@ -51,6 +51,7 @@ export interface PostgresTableSchema {
   primaryKeys: string[];
   foreignKeys: PostgresRelationship[];
   isSpatial: boolean;
+  spatialProvider?: 'postgis' | 'arcgis';
   comment?: string;
 }
 
@@ -71,6 +72,824 @@ export interface PostgresDatabaseSchema {
     totalSpatialTables: number;
     dataTypesDistribution: Record<string, number>;
   };
+}
+
+export interface ArcGisSchemaImport {
+  schema: PostgresDatabaseSchema;
+  tableServices: Record<string, string>;
+}
+
+interface ArcGisDataset {
+  datasetType?: string;
+  name?: string;
+  aliasName?: string;
+  modelName?: string;
+  oidFieldName?: string;
+  fields?: { fieldArray?: Array<Record<string, unknown>> };
+  datasets?: ArcGisDataset[];
+  [key: string]: unknown;
+}
+
+function arcGisFieldType(field: Record<string, unknown>): {
+  dataType: string;
+  isGeometry: boolean;
+  geometryType?: string;
+} {
+  const type = String(field.type || '').replace(/^esriFieldType/i, '').toLowerCase();
+  const length = typeof field.length === 'number' && field.length > 0 ? field.length : 0;
+  const geometry = field.geometryDef as { geometryType?: string } | undefined;
+  const geometryType = geometry?.geometryType
+    ?.replace(/^esriGeometry/i, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase();
+  const geometryNames: Record<string, string> = {
+    point: 'Point',
+    multipoint: 'MultiPoint',
+    polyline: 'LineString',
+    polygon: 'Polygon',
+    multipatch: 'MultiPatch',
+  };
+
+  switch (type) {
+    case 'string':
+      return { dataType: length ? `character varying(${length})` : 'text', isGeometry: false };
+    case 'integer':
+    case 'oid':
+      return { dataType: 'integer', isGeometry: false };
+    case 'smallinteger':
+      return { dataType: 'smallint', isGeometry: false };
+    case 'biginteger':
+    case 'oid64':
+      return { dataType: 'bigint', isGeometry: false };
+    case 'single':
+      return { dataType: 'real', isGeometry: false };
+    case 'double':
+      return { dataType: 'double precision', isGeometry: false };
+    case 'date':
+      return { dataType: 'timestamp without time zone', isGeometry: false };
+    case 'dateonly':
+      return { dataType: 'date', isGeometry: false };
+    case 'timeonly':
+      return { dataType: 'time without time zone', isGeometry: false };
+    case 'timestampoffset':
+      return { dataType: 'timestamp with time zone', isGeometry: false };
+    case 'guid':
+    case 'globalid':
+      return { dataType: 'uuid', isGeometry: false };
+    case 'geometry': {
+      const shape = geometryType ? geometryNames[geometryType.replace(/\s/g, '')] : undefined;
+      return {
+        dataType: `geometry(${shape || 'Geometry'}, 0)`,
+        isGeometry: true,
+        geometryType: shape || 'Geometry',
+      };
+    }
+    case 'blob':
+    case 'raster':
+      return { dataType: 'bytea', isGeometry: false };
+    case 'xml':
+      return { dataType: 'xml', isGeometry: false };
+    default:
+      return {
+        dataType: typeof field.type === 'string'
+          ? field.type.replace(/^esriFieldType/i, '')
+          : 'text',
+        isGeometry: false,
+      };
+  }
+}
+
+function arcGisServiceLabel(name: string): string {
+  const labels: Record<string, string> = {
+    service_affaires_juridiques: 'Affaires juridiques',
+    service_dph: 'Domaine Public Hydraulique (DPH)',
+    service_gestion_developpement: 'Gestion et Développement des Ressources en Eau',
+    service_planification: 'Planification',
+    service_qualite_eau: 'Qualité de l’eau',
+    service_suivi_evaluation: 'Suivi et Évaluation des Ressources en Eau',
+    service_travaux_ouvrages_hydrauliques: 'STAH – Travaux et Ouvrages Hydrauliques',
+    socle_transversal: 'Socle transversal',
+  };
+  return labels[name.toLowerCase()] || name.replace(/_/g, ' ');
+}
+
+function arcGisClassName(name: unknown): string {
+  return typeof name === 'string'
+    ? (name.split(/[\\/]/).pop() || name).split('.').pop() || name
+    : '';
+}
+
+/**
+ * Converts an ArcGIS Pro JSON schema report into the data-dictionary schema model.
+ */
+export function parseArcGisSchemaReport(input: unknown): ArcGisSchemaImport {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Le rapport ArcGIS doit être un objet JSON.');
+  }
+  const report = input as Record<string, unknown>;
+  if (!Array.isArray(report.datasets)) {
+    throw new Error("Le rapport ArcGIS ne contient pas de tableau 'datasets'.");
+  }
+
+  const tableEntries: Array<{ dataset: ArcGisDataset; service?: string }> = [];
+  const collectTables = (datasets: unknown[], service?: string) => {
+    datasets.forEach(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+      const dataset = item as ArcGisDataset;
+      if (dataset.datasetType === 'DEFeatureDataset') {
+        const groupName = arcGisClassName(dataset.name);
+        collectTables(
+          Array.isArray(dataset.datasets) ? dataset.datasets : [],
+          groupName ? arcGisServiceLabel(groupName) : service
+        );
+      } else if (dataset.datasetType === 'esriDTTable' || dataset.datasetType === 'esriDTFeatureClass') {
+        tableEntries.push({ dataset, service });
+      }
+    });
+  };
+  collectTables(report.datasets);
+
+  if (!tableEntries.length) {
+    throw new Error("Le rapport ArcGIS ne contient aucune table ni classe d'entités.");
+  }
+
+  const sourceNameByTable = new Map<string, PostgresTableSchema>();
+  const tableServices: Record<string, string> = {};
+  const tables = tableEntries.map(({ dataset, service }, index): PostgresTableSchema => {
+    const qualifiedName = typeof dataset.name === 'string' ? dataset.name : `table_${index + 1}`;
+    const parts = qualifiedName.split('.').filter(Boolean);
+    const name = parts[parts.length - 1] || qualifiedName;
+    const schema = parts.length > 1 ? parts[parts.length - 2] : 'sde';
+    const rawFields = Array.isArray(dataset.fields?.fieldArray) ? dataset.fields.fieldArray : [];
+    const columns: PostgresColumnSchema[] = rawFields.map((rawField, fieldIndex) => {
+      const field = rawField && typeof rawField === 'object' ? rawField : {};
+      const fieldName = typeof field.name === 'string' ? field.name : `field_${fieldIndex + 1}`;
+      const arcType = arcGisFieldType(field);
+      const isPrimaryKey = fieldName.toLowerCase() === String(dataset.oidFieldName || '').toLowerCase() &&
+        !!dataset.oidFieldName;
+      const defaultValue = field.defaultValue;
+      return {
+        name: fieldName,
+        dataType: arcType.dataType,
+        isNullable: field.isNullable !== false,
+        defaultValue: defaultValue == null ? null : String(defaultValue),
+        isPrimaryKey,
+        isForeignKey: false,
+        isGeometry: arcType.isGeometry,
+        geometryType: arcType.geometryType,
+      };
+    });
+    const table: PostgresTableSchema = {
+      name,
+      schema,
+      estimatedRows: 0,
+      columns,
+      primaryKeys: columns.filter(column => column.isPrimaryKey).map(column => column.name),
+      foreignKeys: [],
+      isSpatial: columns.some(column => column.isGeometry),
+      spatialProvider: columns.some(column => column.isGeometry) ? 'arcgis' : undefined,
+      comment: typeof dataset.aliasName === 'string' && dataset.aliasName.trim()
+        ? dataset.aliasName.trim()
+        : typeof dataset.modelName === 'string' && dataset.modelName.trim()
+          ? dataset.modelName.trim()
+          : undefined,
+    };
+    const canonicalName = `${schema}.${name}`;
+    for (const key of [qualifiedName, canonicalName, name]) {
+      sourceNameByTable.set(key.toLowerCase(), table);
+    }
+    if (service) tableServices[canonicalName] = service;
+    return table;
+  });
+
+  const resolveTable = (value: unknown): PostgresTableSchema | undefined => {
+    const qualified = typeof value === 'string' ? value : '';
+    return sourceNameByTable.get(qualified.toLowerCase()) ||
+      sourceNameByTable.get(arcGisClassName(qualified).toLowerCase());
+  };
+
+  const relationships: PostgresRelationship[] = [];
+  const relationDatasets: ArcGisDataset[] = [];
+  const collectRelationships = (datasets: unknown[]) => {
+    datasets.forEach(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+      const dataset = item as ArcGisDataset;
+      if (dataset.datasetType === 'esriDTRelationshipClass') relationDatasets.push(dataset);
+      if (Array.isArray(dataset.datasets)) collectRelationships(dataset.datasets);
+    });
+  };
+  collectRelationships(report.datasets);
+
+  const referencedClasses = relationDatasets.flatMap(relation => [
+    ...(Array.isArray(relation.originClassNames) ? relation.originClassNames : []),
+    ...(Array.isArray(relation.destinationClassNames) ? relation.destinationClassNames : []),
+  ]);
+  referencedClasses.forEach(referencedClass => {
+    const qualifiedName = (referencedClass as Record<string, unknown>)?.name;
+    if (typeof qualifiedName !== 'string' || resolveTable(qualifiedName)) return;
+    const parts = qualifiedName.split('.').filter(Boolean);
+    const name = parts[parts.length - 1] || qualifiedName;
+    const schema = parts.length > 1 ? parts[parts.length - 2] : 'sde';
+    const placeholder: PostgresTableSchema = {
+      name,
+      schema,
+      estimatedRows: 0,
+      columns: [],
+      primaryKeys: [],
+      foreignKeys: [],
+      isSpatial: false,
+      comment: "Entité référencée par une relation ArcGIS, mais absente des datasets détaillés de l'export.",
+    };
+    tables.push(placeholder);
+    for (const key of [qualifiedName, `${schema}.${name}`, name]) {
+      sourceNameByTable.set(key.toLowerCase(), placeholder);
+    }
+  });
+
+  relationDatasets.forEach((relation, index) => {
+    const originNames = Array.isArray(relation.originClassNames) ? relation.originClassNames : [];
+    const destinationNames = Array.isArray(relation.destinationClassNames) ? relation.destinationClassNames : [];
+    const keys = Array.isArray(relation.originClassKeys)
+      ? relation.originClassKeys as Array<Record<string, unknown>>
+      : [];
+    const primaryKey = keys.find(key => String(key.keyRole || '').toLowerCase().includes('primary'));
+    const foreignKey = keys.find(key => String(key.keyRole || '').toLowerCase().includes('foreign'));
+    const primaryColumnName = typeof primaryKey?.objectKeyName === 'string'
+      ? primaryKey.objectKeyName
+      : '';
+    const foreignColumnName = typeof foreignKey?.objectKeyName === 'string'
+      ? foreignKey.objectKeyName
+      : primaryColumnName;
+    const relationName = arcGisClassName(relation.name) || `ArcGIS_Relation_${index + 1}`;
+    const rawCardinality = String(relation.cardinality || '').toLowerCase();
+    const cardinality: PostgresRelationship['cardinality'] =
+      rawCardinality.includes('onetoone') ? '1:1' :
+      rawCardinality.includes('manytomany') ? 'N:M' :
+      rawCardinality.includes('onetomany') ? 'N:1' :
+      rawCardinality.includes('manytoone') ? '1:N' : undefined;
+
+    originNames.forEach(origin => {
+      destinationNames.forEach(destination => {
+        const parentTable = resolveTable((origin as Record<string, unknown>)?.name);
+        const childTable = resolveTable((destination as Record<string, unknown>)?.name);
+        if (!parentTable || !childTable) return;
+        const findColumn = (table: PostgresTableSchema, columnName: string) =>
+          table.columns.find(column => column.name.toLowerCase() === columnName.toLowerCase());
+        const parentColumn = findColumn(parentTable, primaryColumnName);
+        const childColumn = findColumn(childTable, foreignColumnName) ||
+          (primaryColumnName ? findColumn(childTable, primaryColumnName) : undefined);
+        const resolvedParentColumn = parentColumn?.name || primaryColumnName || foreignColumnName;
+        const resolvedChildColumn = childColumn?.name || foreignColumnName || primaryColumnName;
+        if (!resolvedParentColumn || !resolvedChildColumn) return;
+
+        if (parentColumn) {
+          parentColumn.isPrimaryKey = true;
+          if (!parentTable.primaryKeys.includes(parentColumn.name)) {
+            parentTable.primaryKeys.push(parentColumn.name);
+          }
+        }
+        if (childColumn) {
+          childColumn.isForeignKey = true;
+          childColumn.foreignKeyTarget = {
+            table: parentTable.name,
+            column: resolvedParentColumn,
+            schema: parentTable.schema,
+          };
+        }
+        relationships.push({
+          id: `arcgis_${index}_${relationships.length}`,
+          constraintName: relationName,
+          sourceTable: `${childTable.schema}.${childTable.name}`,
+          sourceColumn: resolvedChildColumn,
+          targetTable: `${parentTable.schema}.${parentTable.name}`,
+          targetColumn: resolvedParentColumn,
+          cardinality,
+          nature: typeof relation.forwardPathLabel === 'string' ? relation.forwardPathLabel : undefined,
+          mandatory: null,
+          management: 'arcgis',
+        });
+      });
+    });
+  });
+
+  const serviceByTable = new Map(
+    Object.entries(tableServices).map(([key, service]) => [key.toLowerCase(), service])
+  );
+  const relationGraph = new Map<string, Set<string>>();
+  relationships.forEach(relationship => {
+    const source = relationship.sourceTable.toLowerCase();
+    const target = relationship.targetTable.toLowerCase();
+    if (!relationGraph.has(source)) relationGraph.set(source, new Set());
+    if (!relationGraph.has(target)) relationGraph.set(target, new Set());
+    relationGraph.get(source)?.add(target);
+    relationGraph.get(target)?.add(source);
+  });
+  tables.forEach(table => {
+    const key = `${table.schema}.${table.name}`.toLowerCase();
+    if (serviceByTable.has(key)) return;
+    let frontier = new Set(relationGraph.get(key) || []);
+    const visited = new Set([key]);
+    let service: string | undefined;
+    while (frontier.size > 0 && !service) {
+      const currentServices = new Set<string>();
+      frontier.forEach(candidate => {
+        visited.add(candidate);
+        const candidateService = serviceByTable.get(candidate);
+        if (candidateService) currentServices.add(candidateService);
+      });
+      if (currentServices.size === 1) service = Array.from(currentServices)[0];
+      else if (currentServices.size > 1) service = 'Socle transversal';
+      if (service) break;
+      const next = new Set<string>();
+      frontier.forEach(candidate => {
+        relationGraph.get(candidate)?.forEach(neighbor => {
+          if (!visited.has(neighbor)) next.add(neighbor);
+        });
+      });
+      frontier = next;
+    }
+    const resolvedService = service || 'Socle transversal';
+    tableServices[`${table.schema}.${table.name}`] = resolvedService;
+    serviceByTable.set(key, resolvedService);
+  });
+
+  const tablesByKey = new Map(tables.map(table => [`${table.schema}.${table.name}`.toLowerCase(), table]));
+  relationships.forEach(relationship => {
+    const source = tablesByKey.get(relationship.sourceTable.toLowerCase());
+    if (source) source.foreignKeys.push(relationship);
+  });
+
+  const totalColumns = tables.reduce((count, table) => count + table.columns.length, 0);
+  const dataTypesDistribution: Record<string, number> = {};
+  tables.forEach(table => table.columns.forEach(column => {
+    const category = categorizeDataType(normalizeToPostgresType(column.dataType), column.name);
+    dataTypesDistribution[category] = (dataTypesDistribution[category] || 0) + 1;
+  }));
+  const generatedAt = typeof report.dateExported === 'string' && !Number.isNaN(Date.parse(report.dateExported))
+    ? report.dateExported
+    : new Date().toISOString();
+  const reportName = typeof report.name === 'string' ? report.name : 'ArcGIS_Geodatabase';
+
+  return {
+    schema: {
+      databaseName: reportName,
+      serverVersion: 'ArcGIS Pro Schema Report',
+      generatedAt,
+      description: 'Rapport de schéma importé depuis ArcGIS Pro.',
+      tables,
+      relationships,
+      summary: {
+        totalTables: tables.length,
+        totalRecords: 0,
+        totalColumns,
+        totalRelationships: relationships.length,
+        totalSpatialTables: tables.filter(table => table.isSpatial).length,
+        dataTypesDistribution,
+      },
+    },
+    tableServices,
+  };
+}
+
+export type SchemaChangeKind = 'added' | 'removed' | 'modified';
+export type SchemaChangeScope = 'table' | 'column' | 'relationship';
+
+export interface SchemaComparisonChange {
+  scope: SchemaChangeScope;
+  kind: SchemaChangeKind;
+  table: string;
+  item: string;
+  details: string[];
+}
+
+export interface SchemaComparisonResult {
+  beforeName: string;
+  afterName: string;
+  changes: SchemaComparisonChange[];
+}
+
+function findPostgresSchemaEnvelope(value: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || depth > 5) return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findPostgresSchemaEnvelope(item, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.tables) && record.tables.length > 0) return record;
+  const preferredKeys = [
+    'omnigeo_db_report', 'schema', 'report', 'data', 'result', 'results', 'database', 'payload',
+  ];
+  for (const key of preferredKeys) {
+    const found = findPostgresSchemaEnvelope(record[key], depth + 1);
+    if (found) return found;
+  }
+  for (const nested of Object.values(record)) {
+    const found = findPostgresSchemaEnvelope(nested, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function comparisonString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+/**
+ * Parses either a PostgreSQL schema report or an ArcGIS Pro Schema Report JSON
+ * into the shared schema model used by the comparison report.
+ */
+export function parseSchemaReportForComparison(input: unknown): PostgresDatabaseSchema {
+  let value = input;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+      if (typeof value === 'string') value = JSON.parse(value);
+    } catch (error) {
+      throw new Error(`JSON invalide : ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Le rapport doit être un objet JSON.');
+  }
+
+  const root = value as Record<string, unknown>;
+  const hasArcGisDatasets = Array.isArray(root.datasets) &&
+    root.datasets.some(item => !!item && typeof item === 'object' &&
+      ['DEFeatureDataset', 'esriDTTable', 'esriDTFeatureClass', 'esriDTRelationshipClass']
+        .includes(String((item as Record<string, unknown>).datasetType || '')));
+  if (hasArcGisDatasets) {
+    return parseArcGisSchemaReport(root).schema;
+  }
+
+  const report = findPostgresSchemaEnvelope(root);
+  if (!report || !Array.isArray(report.tables) || report.tables.length === 0) {
+    throw new Error("Aucun tableau 'tables' reconnu (rapport PostgreSQL ou ArcGIS Pro attendu).");
+  }
+
+  const rawTables = report.tables.filter(
+    (table): table is Record<string, unknown> => !!table && typeof table === 'object' && !Array.isArray(table)
+  );
+  const tables: PostgresTableSchema[] = rawTables.map((rawTable, tableIndex) => {
+    const rawColumns = Array.isArray(rawTable.columns) ? rawTable.columns : [];
+    const columns: PostgresColumnSchema[] = rawColumns
+      .filter((column): column is Record<string, unknown> => !!column && typeof column === 'object' && !Array.isArray(column))
+      .map((column, columnIndex) => {
+        const dataType = normalizeToPostgresType(comparisonString(column.dataType, 'text'));
+        const isGeometry = Boolean(column.isGeometry) || isSpatialColumn({
+          name: comparisonString(column.name, `column_${columnIndex + 1}`),
+          dataType,
+        });
+        return {
+          name: comparisonString(column.name, `column_${columnIndex + 1}`),
+          dataType,
+          isNullable: column.isNullable !== false,
+          defaultValue: column.defaultValue == null ? null : String(column.defaultValue),
+          isPrimaryKey: Boolean(column.isPrimaryKey),
+          isForeignKey: Boolean(column.isForeignKey || column.foreignKeyTarget),
+          foreignKeyTarget: column.foreignKeyTarget && typeof column.foreignKeyTarget === 'object'
+            ? column.foreignKeyTarget as PostgresColumnSchema['foreignKeyTarget']
+            : undefined,
+          isGeometry,
+          geometryType: comparisonString(column.geometryType) || undefined,
+          srid: typeof column.srid === 'number' ? column.srid : undefined,
+          comment: comparisonString(column.comment) || undefined,
+        };
+      });
+    const isSpatial = Boolean(rawTable.isSpatial) || columns.some(column => column.isGeometry);
+    const declaredProvider = rawTable.spatialProvider;
+    const hasArcGisType = columns.some(column => /st_geometry|esri_geometry/i.test(column.dataType));
+    const spatialProvider = declaredProvider === 'postgis' || declaredProvider === 'arcgis'
+      ? declaredProvider
+      : isSpatial ? (hasArcGisType ? 'arcgis' : 'postgis') : undefined;
+    const primaryKeys = Array.isArray(rawTable.primaryKeys)
+      ? rawTable.primaryKeys.filter((key): key is string => typeof key === 'string')
+      : columns.filter(column => column.isPrimaryKey).map(column => column.name);
+    return {
+      name: comparisonString(rawTable.name, `table_${tableIndex + 1}`),
+      schema: comparisonString(rawTable.schema, 'public'),
+      estimatedRows: typeof rawTable.estimatedRows === 'number' ? rawTable.estimatedRows : 0,
+      sizeFormatted: comparisonString(rawTable.sizeFormatted) || undefined,
+      columns,
+      primaryKeys,
+      foreignKeys: [],
+      isSpatial,
+      spatialProvider,
+      comment: comparisonString(rawTable.comment) || undefined,
+    };
+  });
+
+  const globalRelationships = Array.isArray(report.relationships) ? report.relationships : [];
+  const rawRelationships = globalRelationships.length
+    ? globalRelationships
+    : rawTables.flatMap(rawTable => {
+      const sourceTable = comparisonString(rawTable.name);
+      const sourceSchema = comparisonString(rawTable.schema, 'public');
+      const tableRelationships = Array.isArray(rawTable.foreignKeys)
+        ? rawTable.foreignKeys.filter((relationship): relationship is Record<string, unknown> =>
+          !!relationship && typeof relationship === 'object' && !Array.isArray(relationship))
+          .map(relationship => ({ ...relationship, sourceTable: relationship.sourceTable || sourceTable }))
+        : [];
+      if (tableRelationships.length) return tableRelationships;
+      const rawColumns = Array.isArray(rawTable.columns) ? rawTable.columns : [];
+      return rawColumns.flatMap(column => {
+        if (!column || typeof column !== 'object' || Array.isArray(column)) return [];
+        const rawColumn = column as Record<string, unknown>;
+        const target = rawColumn.foreignKeyTarget;
+        if (!target || typeof target !== 'object' || Array.isArray(target)) return [];
+        const targetReference = target as Record<string, unknown>;
+        const targetName = comparisonString(targetReference.table);
+        const targetSchema = comparisonString(targetReference.schema);
+        if (!targetName || !comparisonString(targetReference.column)) return [];
+        return [{
+          id: `fk_${sourceTable}_${comparisonString(rawColumn.name)}`,
+          constraintName: `fk_${sourceTable}_${comparisonString(rawColumn.name)}`,
+          sourceTable: `${sourceSchema}.${sourceTable}`,
+          sourceColumn: comparisonString(rawColumn.name),
+          targetTable: targetSchema ? `${targetSchema}.${targetName}` : targetName,
+          targetColumn: comparisonString(targetReference.column),
+        }];
+      });
+    });
+  const relationships: PostgresRelationship[] = rawRelationships
+    .filter((relationship): relationship is Record<string, unknown> =>
+      !!relationship && typeof relationship === 'object' && !Array.isArray(relationship))
+    .map((relationship, index) => ({
+      id: comparisonString(relationship.id, `relationship_${index + 1}`),
+      constraintName: comparisonString(relationship.constraintName, `relationship_${index + 1}`),
+      sourceTable: comparisonString(relationship.sourceTable),
+      sourceColumn: comparisonString(relationship.sourceColumn),
+      targetTable: comparisonString(relationship.targetTable),
+      targetColumn: comparisonString(relationship.targetColumn),
+      cardinality: relationship.cardinality as PostgresRelationship['cardinality'],
+      sourceCardinality: comparisonString(relationship.sourceCardinality) || undefined,
+      targetCardinality: comparisonString(relationship.targetCardinality) || undefined,
+      updateRule: comparisonString(relationship.updateRule) || undefined,
+      deleteRule: comparisonString(relationship.deleteRule) || undefined,
+      management: relationship.management === 'arcgis' || relationship.management === 'sql' ||
+        relationship.management === 'application' ? relationship.management : undefined,
+    }));
+
+  tables.forEach(table => {
+    table.foreignKeys = relationships.filter(relationship =>
+      relationship.sourceTable === table.name ||
+      relationship.sourceTable.toLowerCase() === `${table.schema}.${table.name}`.toLowerCase()
+    );
+  });
+  return {
+    databaseName: comparisonString(report.databaseName, 'PostgreSQL'),
+    serverVersion: comparisonString(report.serverVersion) || undefined,
+    generatedAt: comparisonString(report.generatedAt, new Date(0).toISOString()),
+    tables,
+    relationships,
+    summary: computeDatabaseSummary(tables, relationships),
+  };
+}
+
+function comparisonTableKey(table: PostgresTableSchema): string {
+  return `${table.schema || 'public'}.${table.name}`.toLowerCase();
+}
+
+function comparisonReferenceResolver(tables: PostgresTableSchema[]): (reference: string) => string {
+  const byReference = new Map<string, string | null>();
+  tables.forEach(table => {
+    byReference.set(comparisonTableKey(table), comparisonTableKey(table));
+    const name = table.name.toLowerCase();
+    byReference.set(name, byReference.has(name) ? null : comparisonTableKey(table));
+  });
+  return reference => {
+    const normalized = reference.trim().replace(/^["']|["']$/g, '').toLowerCase();
+    const exact = byReference.get(normalized);
+    if (exact) return exact;
+    return byReference.get(normalized.split('.').pop() || normalized) || normalized;
+  };
+}
+
+export function compareSchemaReports(
+  before: PostgresDatabaseSchema,
+  after: PostgresDatabaseSchema,
+  lang: 'fr' | 'en' = 'fr'
+): SchemaComparisonResult {
+  const changes: SchemaComparisonChange[] = [];
+  const isFr = lang === 'fr';
+  const oldTables = new Map(before.tables.map(table => [comparisonTableKey(table), table]));
+  const newTables = new Map(after.tables.map(table => [comparisonTableKey(table), table]));
+  const oldResolve = comparisonReferenceResolver(before.tables);
+  const newResolve = comparisonReferenceResolver(after.tables);
+  const tableLabel = (table: PostgresTableSchema) => `${table.schema || 'public'}.${table.name}`;
+  const sortedKeys = (keys: Iterable<string>) => Array.from(keys).sort();
+
+  sortedKeys(newTables.keys()).forEach(key => {
+    const table = newTables.get(key)!;
+    if (!oldTables.has(key)) {
+      changes.push({
+        scope: 'table',
+        kind: 'added',
+        table: tableLabel(table),
+        item: table.name,
+        details: [`${table.columns.length} ${table.columns.length === 1 ? 'champ' : 'champs'}`],
+      });
+    }
+  });
+  sortedKeys(oldTables.keys()).forEach(key => {
+    const table = oldTables.get(key)!;
+    if (!newTables.has(key)) {
+      changes.push({
+        scope: 'table',
+        kind: 'removed',
+        table: tableLabel(table),
+        item: table.name,
+        details: [`${table.columns.length} ${table.columns.length === 1 ? 'champ' : 'champs'}`],
+      });
+    }
+  });
+
+  sortedKeys(oldTables.keys()).filter(key => newTables.has(key)).forEach(key => {
+    const oldTable = oldTables.get(key)!;
+    const newTable = newTables.get(key)!;
+    const oldColumns = new Map(oldTable.columns.map(column => [column.name.toLowerCase(), column]));
+    const newColumns = new Map(newTable.columns.map(column => [column.name.toLowerCase(), column]));
+    sortedKeys(newColumns.keys()).forEach(columnKey => {
+      const column = newColumns.get(columnKey)!;
+      if (!oldColumns.has(columnKey)) {
+        changes.push({
+          scope: 'column',
+          kind: 'added',
+          table: tableLabel(newTable),
+          item: column.name,
+          details: [column.dataType],
+        });
+        return;
+      }
+      const oldColumn = oldColumns.get(columnKey)!;
+      const details: string[] = [];
+      if (oldColumn.dataType !== column.dataType) details.push(`${isFr ? 'Type' : 'Type'}: ${oldColumn.dataType} → ${column.dataType}`);
+      if (oldColumn.isNullable !== column.isNullable) details.push(`${isFr ? 'Nullabilité' : 'Nullability'}: ${oldColumn.isNullable ? 'NULL' : 'NOT NULL'} → ${column.isNullable ? 'NULL' : 'NOT NULL'}`);
+      if (oldColumn.defaultValue !== column.defaultValue) details.push(`${isFr ? 'Valeur par défaut' : 'Default value'}: ${oldColumn.defaultValue ?? '—'} → ${column.defaultValue ?? '—'}`);
+      if (oldColumn.isPrimaryKey !== column.isPrimaryKey) details.push(`${isFr ? 'Clé primaire' : 'Primary key'}: ${oldColumn.isPrimaryKey ? (isFr ? 'oui' : 'yes') : (isFr ? 'non' : 'no')} → ${column.isPrimaryKey ? (isFr ? 'oui' : 'yes') : (isFr ? 'non' : 'no')}`);
+      if (oldColumn.isForeignKey !== column.isForeignKey) details.push(`${isFr ? 'Clé étrangère' : 'Foreign key'}: ${oldColumn.isForeignKey ? (isFr ? 'oui' : 'yes') : (isFr ? 'non' : 'no')} → ${column.isForeignKey ? (isFr ? 'oui' : 'yes') : (isFr ? 'non' : 'no')}`);
+      const oldTarget = oldColumn.foreignKeyTarget
+        ? `${oldColumn.foreignKeyTarget.schema ? `${oldColumn.foreignKeyTarget.schema}.` : ''}${oldColumn.foreignKeyTarget.table}.${oldColumn.foreignKeyTarget.column}`
+        : '';
+      const newTarget = column.foreignKeyTarget
+        ? `${column.foreignKeyTarget.schema ? `${column.foreignKeyTarget.schema}.` : ''}${column.foreignKeyTarget.table}.${column.foreignKeyTarget.column}`
+        : '';
+      if (oldTarget !== newTarget) details.push(`${isFr ? 'Cible de clé étrangère' : 'Foreign key target'}: ${oldTarget || '—'} → ${newTarget || '—'}`);
+      if (oldColumn.comment !== column.comment) details.push(`${isFr ? 'Description' : 'Description'}: ${oldColumn.comment || '—'} → ${column.comment || '—'}`);
+      if (details.length) {
+        changes.push({ scope: 'column', kind: 'modified', table: tableLabel(newTable), item: column.name, details });
+      }
+    });
+    sortedKeys(oldColumns.keys()).forEach(columnKey => {
+      const column = oldColumns.get(columnKey)!;
+      if (!newColumns.has(columnKey)) {
+        changes.push({
+          scope: 'column',
+          kind: 'removed',
+          table: tableLabel(oldTable),
+          item: column.name,
+          details: [column.dataType],
+        });
+      }
+    });
+    if (oldTable.isSpatial !== newTable.isSpatial || oldTable.spatialProvider !== newTable.spatialProvider) {
+      changes.push({
+        scope: 'table',
+        kind: 'modified',
+        table: tableLabel(newTable),
+        item: newTable.name,
+        details: [`${isFr ? 'Nature spatiale' : 'Spatial type'}: ${oldTable.spatialProvider || (oldTable.isSpatial ? (isFr ? 'spatiale' : 'spatial') : (isFr ? 'tabulaire' : 'tabular'))} → ${newTable.spatialProvider || (newTable.isSpatial ? (isFr ? 'spatiale' : 'spatial') : (isFr ? 'tabulaire' : 'tabular'))}`],
+      });
+    }
+    if (oldTable.comment !== newTable.comment) {
+      changes.push({
+        scope: 'table',
+        kind: 'modified',
+        table: tableLabel(newTable),
+        item: newTable.name,
+        details: [`${isFr ? 'Description' : 'Description'}: ${oldTable.comment || '—'} → ${newTable.comment || '—'}`],
+      });
+    }
+  });
+
+  const relationshipKey = (relationship: PostgresRelationship, resolve: (reference: string) => string) =>
+    `${resolve(relationship.sourceTable)}.${relationship.sourceColumn.toLowerCase()}->` +
+    `${resolve(relationship.targetTable)}.${relationship.targetColumn.toLowerCase()}|${relationship.constraintName.toLowerCase()}`;
+  const oldRelationships = new Map(before.relationships.map(relationship => [relationshipKey(relationship, oldResolve), relationship]));
+  const newRelationships = new Map(after.relationships.map(relationship => [relationshipKey(relationship, newResolve), relationship]));
+  sortedKeys(newRelationships.keys()).forEach(key => {
+    const relationship = newRelationships.get(key)!;
+    const table = `${newResolve(relationship.sourceTable)} → ${newResolve(relationship.targetTable)}`;
+    if (!oldRelationships.has(key)) {
+      changes.push({
+        scope: 'relationship',
+        kind: 'added',
+        table,
+        item: `${relationship.sourceColumn} → ${relationship.targetColumn}`,
+        details: [relationship.constraintName],
+      });
+      return;
+    }
+    const previous = oldRelationships.get(key)!;
+    if (previous.cardinality !== relationship.cardinality ||
+        previous.sourceCardinality !== relationship.sourceCardinality ||
+        previous.targetCardinality !== relationship.targetCardinality ||
+        previous.deleteRule !== relationship.deleteRule ||
+        previous.updateRule !== relationship.updateRule) {
+      changes.push({
+        scope: 'relationship',
+        kind: 'modified',
+        table,
+        item: `${relationship.sourceColumn} → ${relationship.targetColumn}`,
+        details: [
+          `${isFr ? 'Cardinalité' : 'Cardinality'}: ${previous.cardinality || '—'} → ${relationship.cardinality || '—'}`,
+          `${isFr ? 'Règle de suppression' : 'Delete rule'}: ${previous.deleteRule || '—'} → ${relationship.deleteRule || '—'}`,
+          `${isFr ? 'Règle de mise à jour' : 'Update rule'}: ${previous.updateRule || '—'} → ${relationship.updateRule || '—'}`,
+        ],
+      });
+    }
+  });
+  sortedKeys(oldRelationships.keys()).forEach(key => {
+    const relationship = oldRelationships.get(key)!;
+    if (!newRelationships.has(key)) {
+      changes.push({
+        scope: 'relationship',
+        kind: 'removed',
+        table: `${oldResolve(relationship.sourceTable)} → ${oldResolve(relationship.targetTable)}`,
+        item: `${relationship.sourceColumn} → ${relationship.targetColumn}`,
+        details: [relationship.constraintName],
+      });
+    }
+  });
+
+  return {
+    beforeName: before.databaseName,
+    afterName: after.databaseName,
+    changes,
+  };
+}
+
+export function generateSchemaComparisonHtml(
+  before: PostgresDatabaseSchema,
+  after: PostgresDatabaseSchema,
+  lang: 'fr' | 'en' = 'fr',
+  labels: { before?: string; after?: string } = {}
+): string {
+  const isFr = lang === 'fr';
+  const result = compareSchemaReports(before, after, lang);
+  const names = {
+    before: labels.before || before.databaseName,
+    after: labels.after || after.databaseName,
+  };
+  const counts = {
+    added: result.changes.filter(change => change.kind === 'added').length,
+    removed: result.changes.filter(change => change.kind === 'removed').length,
+    modified: result.changes.filter(change => change.kind === 'modified').length,
+  };
+  const scopeLabels: Record<SchemaChangeScope, string> = isFr
+    ? { table: 'Tables', column: 'Champs', relationship: 'Relations' }
+    : { table: 'Tables', column: 'Columns', relationship: 'Relationships' };
+  const kindLabels: Record<SchemaChangeKind, string> = isFr
+    ? { added: 'Ajout', removed: 'Suppression', modified: 'Modification' }
+    : { added: 'Added', removed: 'Removed', modified: 'Modified' };
+  const scopeOrder: SchemaChangeScope[] = ['table', 'column', 'relationship'];
+  const sections = scopeOrder.map(scope => {
+    const rows = result.changes.filter(change => change.scope === scope);
+    if (!rows.length) return '';
+    return `<section><h2>${scopeLabels[scope]} <span>${rows.length}</span></h2>
+      <div class="table-wrap"><table><thead><tr><th>${isFr ? 'État' : 'Status'}</th><th>${isFr ? 'Table / relation' : 'Table / relation'}</th><th>${isFr ? 'Élément' : 'Item'}</th><th>${isFr ? 'Détails' : 'Details'}</th></tr></thead><tbody>
+      ${rows.map(change => `<tr><td><span class="status ${change.kind}">${kindLabels[change.kind]}</span></td><td>${escapeHtml(change.table)}</td><td class="mono">${escapeHtml(change.item)}</td><td>${change.details.map(detail => escapeHtml(detail)).join('<br>')}</td></tr>`).join('')}
+      </tbody></table></div></section>`;
+  }).join('');
+  const title = isFr ? 'Rapport de comparaison des schémas' : 'Schema comparison report';
+
+  return `<!DOCTYPE html>
+<html lang="${lang}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title><style>
+*{box-sizing:border-box}body{margin:0;padding:36px;background:#f3f6fa;color:#172033;font:14px/1.5 Arial,sans-serif}
+main{max-width:1180px;margin:auto}.hero{background:#10243a;color:white;border-radius:16px;padding:28px 32px}
+h1{margin:0 0 8px;font-size:26px}.subtitle{color:#c4d2e2}.versions{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}
+.version{background:#ffffff16;border:1px solid #ffffff27;border-radius:8px;padding:9px 12px}.arrow{color:#83c9ff;padding:0 5px}
+.summary{display:grid;grid-template-columns:repeat(3,minmax(120px,1fr));gap:12px;margin:18px 0}
+.metric,section{background:white;border:1px solid #dfe6ef;border-radius:12px;padding:17px}
+.metric strong{display:block;font-size:24px}.metric.added strong{color:#16834a}.metric.removed strong{color:#c93636}.metric.modified strong{color:#ae7200}
+section{margin:14px 0}h2{display:flex;justify-content:space-between;align-items:center;font-size:17px;margin:0 0 13px}
+h2 span{font-size:12px;background:#eef2f7;border-radius:20px;padding:3px 9px}.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;min-width:680px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e8edf3;vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:#596579;background:#f8fafc}
+.status{display:inline-block;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:bold;white-space:nowrap}
+.status.added{background:#e5f7ed;color:#167544}.status.removed{background:#fdeaea;color:#ae2525}.status.modified{background:#fff3d4;color:#8b5a00}
+.mono{font-family:Consolas,monospace}.empty{padding:22px;text-align:center;color:#536176;background:white;border-radius:12px}
+footer{color:#778397;font-size:11px;margin:22px 2px}@media(max-width:600px){body{padding:14px}.hero{padding:22px}.summary{grid-template-columns:1fr}}
+</style></head><body><main>
+<header class="hero"><h1>${escapeHtml(title)}</h1><div class="subtitle">${isFr ? 'Ajouts, suppressions et modifications détectés entre deux exports JSON.' : 'Additions, removals, and modifications detected between two JSON exports.'}</div>
+<div class="versions"><div class="version"><strong>${isFr ? 'Version précédente' : 'Previous version'}:</strong> ${escapeHtml(names.before)}</div><span class="arrow">→</span><div class="version"><strong>${isFr ? 'Version actuelle' : 'Current version'}:</strong> ${escapeHtml(names.after)}</div></div></header>
+<div class="summary"><div class="metric added"><strong>${counts.added}</strong>${kindLabels.added}</div><div class="metric removed"><strong>${counts.removed}</strong>${kindLabels.removed}</div><div class="metric modified"><strong>${counts.modified}</strong>${kindLabels.modified}</div></div>
+${result.changes.length ? sections : `<div class="empty">${isFr ? 'Aucune différence de structure détectée.' : 'No schema differences detected.'}</div>`}
+<footer>${isFr ? 'Rapport généré par OmniGEO.' : 'Report generated by OmniGEO.'} ${new Date().toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US')}</footer>
+</main></body></html>`;
 }
 
 /**
@@ -448,23 +1267,21 @@ export function isSpatialColumn(col: {
 }
 
 export function detectSpatialProvider(table: PostgresTableSchema): 'postgis' | 'arcgis' | null {
+  if (table.spatialProvider) return table.spatialProvider;
   const cols = table.columns || [];
-  // 1. Check PostGIS first
+  const hasArcGisStorageType = cols.some(c => {
+    const type = (c.dataType || '').toLowerCase();
+    return type.includes('st_geometry') || type.includes('esri_geometry') || type.startsWith('sde.');
+  });
+  if (hasArcGisStorageType) return 'arcgis';
   if (cols.some(c => isPostgisType(c.dataType || ''))) {
-    return 'postgis';
-  }
-  // 2. Fallback: check ArcGIS / shape / geometry column names or st_geometry
-  if (cols.some(c => isArcgisSpatialColumn(c) || c.isGeometry)) {
-    return 'arcgis';
-  }
-  if (table.isSpatial) {
     return 'postgis';
   }
   return null;
 }
 
 export function isTableSpatial(table: PostgresTableSchema): boolean {
-  return detectSpatialProvider(table) !== null;
+  return table.isSpatial || detectSpatialProvider(table) !== null;
 }
 
 /**
@@ -484,7 +1301,7 @@ export function computeDatabaseSummary(
     if (isTableSpatial(t)) totalSpatialTables++;
     for (const c of (t.columns || [])) {
       totalColumns++;
-      const typeCategory = isSpatialColumn(c) ? 'Spatial (PostGIS)' : categorizeDataType(c.dataType || 'text');
+      const typeCategory = isSpatialColumn(c) ? 'Spatial (GIS)' : categorizeDataType(c.dataType || 'text');
       dataTypesDistribution[typeCategory] = (dataTypesDistribution[typeCategory] || 0) + 1;
     }
   }
@@ -511,7 +1328,7 @@ export function categorizeDataType(typeStr: string, colName?: string): string {
     lower.includes('linestring') ||
     (colName ? isArcgisSpatialColumn({ name: colName, dataType: typeStr }) : false)
   ) {
-    return 'Spatial (PostGIS)';
+    return 'Spatial (GIS)';
   }
   if (lower.includes('int') || lower.includes('serial') || lower.includes('numeric') || lower.includes('decimal') || lower.includes('float') || lower.includes('double') || lower.includes('real')) {
     return 'Numeric';
@@ -663,6 +1480,9 @@ export function parsePostgresDDL(sqlContent: string, dbName = 'imported_postgres
       primaryKeys,
       foreignKeys: relationships.filter(r => r.sourceTable === tableName),
       isSpatial,
+      spatialProvider: isSpatial
+        ? columns.some(column => /st_geometry|esri_geometry/i.test(column.dataType)) ? 'arcgis' : 'postgis'
+        : undefined,
     });
   }
 
@@ -848,6 +1668,7 @@ export function buildSchemaFromDatasets(
       primaryKeys: pks,
       foreignKeys: [],
       isSpatial,
+      spatialProvider: isSpatial ? 'postgis' : undefined,
       comment:
         ds.tableComment ||
         (isSpatial
@@ -1478,7 +2299,7 @@ export function computeTableProfile(
   // 2. Table name
   const tableName = `${table.schema ? table.schema + '.' : ''}${table.name}`;
 
-  // 3. Nature (PostGIS first, then fallback to ArcGIS / shape / geometry column check)
+  // 3. Nature
   let nature = isFr ? 'Donnée tabulaire' : 'Tabular data';
   const spatialProvider = detectSpatialProvider(table);
   if (spatialProvider) {
@@ -1496,6 +2317,8 @@ export function computeTableProfile(
         ? `Donnée spatiale ArcGIS / SIG (${colLabel})`
         : `Spatial layer ArcGIS / GIS (${colLabelEn})`;
     }
+  } else if (table.isSpatial || (table.columns || []).some(column => isSpatialColumn(column))) {
+      nature = isFr ? 'Donnée spatiale (moteur non identifié)' : 'Spatial data (provider unknown)';
   }
   if (metadata?.nature.trim()) nature = metadata.nature.trim();
 
@@ -2223,7 +3046,7 @@ export const PHYSICAL_COLUMNS_META: Array<{ key: PhysicalColumnKey; labelFr: str
 
 export function createDefaultHtmlReportConfig(): HtmlReportConfig {
   return {
-    fontFamily: 'plus-jakarta',
+    fontFamily: 'times-new-roman',
     baseFontSize: 13,
     keepMonospaceForCode: true,
     accentColor: '#CE5311',
@@ -2232,7 +3055,7 @@ export function createDefaultHtmlReportConfig(): HtmlReportConfig {
     header: {
       showHeader: true,
       layout: 'center',
-      showBrandBadge: true,
+      showBrandBadge: false,
       brandBadgeText: '',
       customTitle: '',
       customSubtitle: '',
@@ -2424,8 +3247,32 @@ export function generateStandaloneHtmlReport(
   const uniqueFamilies = Array.from(new Set(allTables.map(t =>
     classifyTableFamily(t, allTables, lang, cfg.tableMetadata[getTableMetadataKey(t)]?.service)
   ))).sort();
+  const tableFamilyFor = (table: PostgresTableSchema) =>
+    classifyTableFamily(table, allTables, lang, cfg.tableMetadata[getTableMetadataKey(table)]?.service);
+  const serviceGroups = uniqueFamilies.map((name, index) => {
+    const groupTables = allTables.filter(table => tableFamilyFor(table) === name);
+    const tableKeys = new Set(groupTables.map(table => getTableMetadataKey(table).toLowerCase()));
+    const groupRelationships = allRelationships.filter(rel => tableKeys.has(rel.sourceTable.toLowerCase()));
+    const crossServiceRelationships = groupRelationships.filter(rel => {
+      const target = allTables.find(table =>
+        getTableMetadataKey(table).toLowerCase() === rel.targetTable.toLowerCase() ||
+        table.name.toLowerCase() === rel.targetTable.toLowerCase()
+      );
+      return target ? tableFamilyFor(target) !== name : false;
+    }).length;
+    return {
+      name,
+      index: index + 1,
+      tables: groupTables,
+      tableKeys,
+      relationshipCount: groupRelationships.length,
+      spatialCount: groupTables.filter(isTableSpatial).length,
+      crossServiceRelationships,
+    };
+  });
 
   const spatialTableCount = allTables.filter(t => isTableSpatial(t)).length;
+  const hasArcGisRelationships = allRelationships.some(rel => rel.management === 'arcgis');
 
   const i18n = {
     brand: cfg.header.brandBadgeText.trim() || (isFr ? 'OmniGeo • Dictionnaire PostgreSQL' : 'OmniGeo • PostgreSQL Data Dictionary'),
@@ -2447,13 +3294,19 @@ export function generateStandaloneHtmlReport(
     kpiRecordsSub: isFr ? 'Volume estimé' : 'Estimated rows',
     kpiCols: isFr ? 'Colonnes' : 'Total Columns',
     kpiColsSub: isFr ? 'Attributs & géométries' : 'Typed attributes',
-    kpiRels: isFr ? 'Relations (FK)' : 'Foreign Keys',
-    kpiRelsSub: isFr ? "Intégrité référentielle" : 'Referential links',
+    kpiRels: hasArcGisRelationships
+      ? (isFr ? 'Relations (ArcGIS)' : 'ArcGIS Relationships')
+      : (isFr ? 'Relations (FK)' : 'Foreign Keys'),
+    kpiRelsSub: hasArcGisRelationships
+      ? (isFr ? 'Classes de relation recensées' : 'Relationship classes found')
+      : (isFr ? "Intégrité référentielle" : 'Referential links'),
+    kpiServices: isFr ? 'Services' : 'Services',
+    kpiServicesSub: isFr ? 'Groupes métier documentés' : 'Documented business groups',
     distLabel: isFr ? 'Distribution des Types PostgreSQL :' : 'PostgreSQL Canonical Types Distribution:',
     relSectionTitle: isFr ? 'Matrice des Relations & Clés Étrangères' : 'Relational Model & Foreign Keys Matrix',
     relSectionSub: isFr ? 'Liaisons référentielles et intégrité entre les tables' : 'Referential integrity links and constraint mapping',
     activeLinks: isFr ? 'liaisons actives' : 'active relationships',
-    thConstraint: isFr ? 'Mode de gestion / Référence' : 'Management / Reference',
+    thConstraint: isFr ? 'Classe de relation / Référence' : 'Relationship class / Reference',
     thSource: isFr ? 'Table et champ d’origine' : 'Source table and field',
     thCard: isFr ? 'Cardinalité' : 'Cardinality',
     thTarget: isFr ? 'Table et champ de destination' : 'Target table and field',
@@ -2498,17 +3351,19 @@ export function generateStandaloneHtmlReport(
   const showBothTableBlocks = cfg.sections.tableProfile && cfg.sections.physicalFields;
 
   // Tables catalog rows
-  const tablesHtml = allTables.map(table => {
+  const tablesHtml = serviceGroups.map(group => {
+    const groupCardsHtml = group.tables.map(table => {
     const tableMetadata = cfg.tableMetadata[getTableMetadataKey(table)];
     const tableFamily = classifyTableFamily(table, allTables, lang, tableMetadata?.service);
     const isBiz = isBusinessTable(table);
     const spatialEngine = detectSpatialProvider(table);
-    const tableIsSpatial = spatialEngine !== null;
+    const tableIsSpatial = table.isSpatial || spatialEngine !== null;
 
     const columnsHtml = (table.columns || []).map(col => {
       const canonicalType = normalizeToPostgresType(col.dataType || 'text');
       const colSpatial = isSpatialColumn(col);
-      const colArcgis = isArcgisSpatialColumn(col);
+      const colArcgis = spatialEngine === 'arcgis' ||
+        /st_geometry|esri_geometry|sde\./i.test(col.dataType || '');
       const category = categorizeDataType(canonicalType, col.name);
       const pkBadge = col.isPrimaryKey ? `<span class="badge badge-pk">PK</span>` : '';
       const fkBadge = col.isForeignKey && col.foreignKeyTarget
@@ -2693,10 +3548,27 @@ export function generateStandaloneHtmlReport(
         </div>
       </section>
     `;
+    }).join('\n');
+    const groupStats = isFr
+      ? `${group.tables.length} tables · ${group.spatialCount} couches spatiales · ${group.relationshipCount} relations`
+      : `${group.tables.length} tables · ${group.spatialCount} spatial layers · ${group.relationshipCount} relationships`;
+    return `
+      <section class="service-group" data-family="${escapeHtml(group.name)}">
+        <div class="service-group-header">
+          <span class="svc-num">S${group.index}</span>
+          <div class="service-group-title">
+            <h3>${escapeHtml(group.name)}</h3>
+            <span class="svc-stats">${groupStats}${group.crossServiceRelationships
+              ? ` · ${group.crossServiceRelationships} ${isFr ? 'depuis d’autres services' : 'from other services'}`
+              : ''}</span>
+          </div>
+        </div>
+        ${groupCardsHtml}
+      </section>`;
   }).join('\n');
 
   // Relationships table
-  const relsHtml = allRelationships.length > 0 ? allRelationships.map(rel => `
+  const renderRelationshipRow = (rel: PostgresRelationship) => `
     <tr>
       <td class="font-mono text-muted" title="${escapeHtml(rel.constraintName)}">${escapeHtml(rel.constraintName)}<br><span class="text-subtle">${escapeHtml(rel.management === 'application' ? (isFr ? 'Logique applicative' : 'Application logic') : rel.management === 'arcgis' ? 'ArcGIS' : rel.constraintName.startsWith('manual_') ? (isFr ? 'Relation documentée' : 'Documented relationship') : 'SQL FK')}</span></td>
       <td class="font-mono font-bold" title="${escapeHtml(rel.sourceTable)}.${escapeHtml(rel.sourceColumn)}">
@@ -2710,7 +3582,18 @@ export function generateStandaloneHtmlReport(
       </td>
       <td class="font-mono text-muted">${rel.deleteRule ? `ON DELETE ${escapeHtml(rel.deleteRule)}` : rel.management === 'application' || rel.management === 'arcgis' || rel.constraintName.startsWith('manual_') ? (isFr ? 'Hors contrainte SQL' : 'No SQL constraint') : '—'}</td>
     </tr>
-  `).join('\n') : `<tr><td colspan="5" class="text-center text-muted" style="padding: 24px;">${i18n.noRels}</td></tr>`;
+  `;
+  const relsHtml = allRelationships.length > 0
+    ? serviceGroups.map(group => {
+      const groupRelationships = allRelationships.filter(rel =>
+        group.tableKeys.has(rel.sourceTable.toLowerCase())
+      );
+      if (!groupRelationships.length) return '';
+      return `
+        <tr class="rel-svc-row"><td colspan="5">${escapeHtml(group.name)} — ${groupRelationships.length} ${isFr ? 'relation(s)' : 'relationship(s)'}</td></tr>
+        ${groupRelationships.map(renderRelationshipRow).join('\n')}`;
+    }).join('\n')
+    : `<tr><td colspan="5" class="text-center text-muted" style="padding: 24px;">${i18n.noRels}</td></tr>`;
 
   // Type breakdown cards
   const typeDistributionHtml = Object.entries(reportSummary.dataTypesDistribution).map(([category, count]) => `
@@ -2747,14 +3630,30 @@ export function generateStandaloneHtmlReport(
 
   const tocHtml = allTables.length ? `
     <nav class="report-toc" aria-label="${isFr ? 'Table des matières' : 'Table of contents'}">
-      <h2 class="section-title">${isFr ? 'Table des matières' : 'Table of contents'}</h2>
-      <ol>${allTables.map(table => `
-        <li><a href="#${escapeHtml(tableAnchorId(table))}">${escapeHtml(table.schema || 'public')}.${escapeHtml(table.name)}</a>
-          <span class="text-muted">${escapeHtml(classifyTableFamily(
-            table, allTables, lang, cfg.tableMetadata[getTableMetadataKey(table)]?.service
-          ))}</span>
-        </li>`).join('')}
-      </ol>
+      <h2 class="section-title">${isFr ? 'Table des matières — regroupée par service' : 'Table of contents — grouped by service'}</h2>
+      <p class="toc-legend">${isFr
+        ? '↑ = tables parentes référencées · ↓ = tables enfants qui référencent cette table. Les couches sont issues des classes d’entités ArcGIS.'
+        : '↑ = referenced parent tables · ↓ = child tables referencing this table. Layers are identified from ArcGIS feature classes.'}</p>
+      ${serviceGroups.map(group => `
+        <div class="toc-svc">
+          <h3><span class="svc-num">S${group.index}</span>${escapeHtml(group.name)}
+            <span class="svc-stats">${group.tables.length} ${isFr ? 'tables' : 'tables'} · ${group.spatialCount} ${isFr ? 'couches spatiales' : 'spatial layers'} · ${group.relationshipCount} ${isFr ? 'relations' : 'relationships'}</span>
+          </h3>
+          <ol>${group.tables.map(table => {
+            const tableKey = getTableMetadataKey(table).toLowerCase();
+            const parentCount = new Set(allRelationships
+              .filter(rel => rel.sourceTable.toLowerCase() === tableKey)
+              .map(rel => rel.targetTable.toLowerCase())).size;
+            const childCount = new Set(allRelationships
+              .filter(rel => rel.targetTable.toLowerCase() === tableKey)
+              .map(rel => rel.sourceTable.toLowerCase())).size;
+            const tableKind = isTableSpatial(table) ? (isFr ? 'Couche' : 'Layer') : (isFr ? 'Table' : 'Table');
+            return `<li><a href="#${escapeHtml(tableAnchorId(table))}">${escapeHtml(table.schema || 'public')}.${escapeHtml(table.name)}</a>
+              <span class="toc-tag">${tableKind} · ↑${parentCount} ↓${childCount}</span>
+            </li>`;
+          }).join('')}
+          </ol>
+        </div>`).join('')}
     </nav>` : '';
 
   // Header metadata items
@@ -2877,6 +3776,11 @@ export function generateStandaloneHtmlReport(
         <div class="kpi-val text-report-accent">${reportSummary.totalRelationships}</div>
         <div class="kpi-sub">${escapeHtml(i18n.kpiRelsSub)}</div>
       </div>
+      <div class="kpi-card">
+        <div class="kpi-title">${escapeHtml(i18n.kpiServices)}</div>
+        <div class="kpi-val">${serviceGroups.length}</div>
+        <div class="kpi-sub">${escapeHtml(i18n.kpiServicesSub)}</div>
+      </div>
     </div>` : '';
 
   const typeDistHtml = cfg.sections.typeDistribution ? `
@@ -2948,7 +3852,7 @@ export function generateStandaloneHtmlReport(
           <select id="filterScope" class="filter-select" onchange="filterReport()">
             <option value="all">${isFr ? 'Toutes les tables' : 'All Tables'}</option>
             <option value="business">${isFr ? 'Tables métiers uniquement' : 'Business Tables Only'}</option>
-            <option value="spatial">${isFr ? 'Couches spatiales (PostGIS)' : 'Spatial Layers (PostGIS)'}</option>
+            <option value="spatial">${isFr ? 'Couches spatiales' : 'Spatial Layers'}</option>
             <option value="tabular">${isFr ? 'Tables tabulaires uniquement' : 'Tabular Tables Only'}</option>
             <option value="system">${isFr ? 'Tables techniques / système' : 'Technical / System Tables'}</option>
           </select>
@@ -2958,7 +3862,7 @@ export function generateStandaloneHtmlReport(
           <label for="filterColType">${isFr ? 'Type de champ PostgreSQL' : 'PostgreSQL Field Type'}</label>
           <select id="filterColType" class="filter-select" onchange="filterReport()">
             <option value="all">${isFr ? 'Tous les types' : 'All Types'}</option>
-            <option value="Spatial (PostGIS)">Spatial (geometry / geography)</option>
+            <option value="Spatial (GIS)">Spatial (geometry / geography)</option>
             <option value="Numeric">${isFr ? 'Numérique (int, numeric, double)' : 'Numeric (int, numeric, double)'}</option>
             <option value="Text / String">${isFr ? 'Texte (varchar, text)' : 'Text (varchar, text)'}</option>
             <option value="Temporal (Date/Time)">${isFr ? 'Temporel (date, timestamp)' : 'Temporal (date, timestamp)'}</option>
@@ -3692,6 +4596,30 @@ ${googleFontsLink}
       margin: 0 0 ${sp.blockGap};
       break-after: page;
     }
+    .toc-legend { color: var(--text-muted); font-size: 11px; margin: 8px 0 14px; }
+    .toc-svc { margin-top: 12px; break-inside: avoid; }
+    .toc-svc h3 {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      color: var(--primary);
+      font-size: 13px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border);
+    }
+    .svc-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--accent-subtle);
+      color: var(--accent);
+      font: 700 10px var(--font-mono);
+    }
+    .svc-stats { color: var(--text-muted); font: 500 10px var(--font-mono); }
     .report-toc ol {
       columns: 2;
       column-gap: 32px;
@@ -3701,6 +4629,31 @@ ${googleFontsLink}
     .report-toc li { break-inside: avoid; padding: 3px 4px; }
     .report-toc a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
     .report-toc a:hover { text-decoration: underline; }
+    .toc-tag {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text-muted);
+      font: 500 9px var(--font-mono);
+    }
+    .service-group { margin: 0 0 22px; }
+    .service-group-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      margin: 0 0 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--report-accent);
+      border-radius: 8px;
+      break-after: avoid;
+    }
+    .service-group-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+    .service-group-title h3 { color: var(--primary); font-size: 14px; }
+    .rel-svc-row td { background: var(--accent-subtle); color: var(--primary); font-weight: 800; font-size: 11px; }
     .cover-page {
       min-height: 78vh;
       display: flex;
@@ -3932,6 +4885,12 @@ ${googleFontsLink}
         }
       });
 
+      document.querySelectorAll('.service-group').forEach(group => {
+        const hasVisibleTable = Array.from(group.querySelectorAll('.table-card[id^="tbl-"]'))
+          .some(card => card.style.display !== 'none');
+        group.style.display = hasVisibleTable ? '' : 'none';
+      });
+
       const counterEl = document.getElementById('matchCounter');
       if (counterEl) {
         counterEl.textContent = visibleTables + ' / ' + totalTables + ' ${isFr ? 'tables' : 'tables'}';
@@ -3971,10 +4930,33 @@ export function generatePhysicalDataModelHtml(
 
   const allTables = schema.tables || [];
   const rawTables = businessOnly ? allTables.filter(isBusinessTable) : allTables;
-  const includedTableNames = new Set(rawTables.map(t => t.name));
-  const filteredRelationships = (schema.relationships || []).filter(
-    r => includedTableNames.has(r.sourceTable) && includedTableNames.has(r.targetTable)
-  );
+  const includedTableKeys = new Set(rawTables.map(getTableMetadataKey));
+  const tableByReference = new Map<string, PostgresTableSchema | null>();
+  rawTables.forEach(table => {
+    tableByReference.set(getTableMetadataKey(table).toLowerCase(), table);
+    const nameKey = table.name.toLowerCase();
+    tableByReference.set(nameKey, tableByReference.has(nameKey) ? null : table);
+  });
+  const resolveTableReference = (reference: string): PostgresTableSchema | undefined => {
+    const normalized = reference.trim().replace(/^["']|["']$/g, '').toLowerCase();
+    const exact = tableByReference.get(normalized);
+    if (exact) return exact;
+    const unqualified = normalized.split('.').pop() || normalized;
+    return tableByReference.get(unqualified) || undefined;
+  };
+  const filteredRelationships = (schema.relationships || []).flatMap(relationship => {
+    const source = resolveTableReference(relationship.sourceTable || '');
+    const target = resolveTableReference(relationship.targetTable || '');
+    if (!source || !target) return [];
+    const sourceKey = getTableMetadataKey(source);
+    const targetKey = getTableMetadataKey(target);
+    if (!includedTableKeys.has(sourceKey) || !includedTableKeys.has(targetKey)) return [];
+    return [{
+      ...relationship,
+      sourceTable: sourceKey,
+      targetTable: targetKey,
+    }];
+  });
   const hiddenTechnicalCount = allTables.length - rawTables.length;
 
   const uniqueSchemas = Array.from(new Set(rawTables.map(t => t.schema || 'public'))).sort();
@@ -4001,11 +4983,13 @@ export function generatePhysicalDataModelHtml(
     const serviceGroup = classifyTableFamily(t, allTables, lang);
 
     return {
+      id: getTableMetadataKey(t),
       name: t.name || `table_${idx}`,
       schema: t.schema || 'public',
       comment: t.comment || '',
       serviceGroup,
-      isSpatial: !!t.isSpatial,
+      isSpatial: isTableSpatial(t),
+      spatialProvider: detectSpatialProvider(t),
       estimatedRows: t.estimatedRows || 0,
       width: defaultCardWidth,
       columns: cols.map(c => ({
@@ -4442,6 +5426,17 @@ export function generatePhysicalDataModelHtml(
       border-radius: 3px;
       text-transform: uppercase;
     }
+    .badge-arcgis {
+      font-size: 9px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      background: rgba(14, 165, 233, 0.2);
+      color: #38BDF8;
+      border: 1px solid rgba(14, 165, 233, 0.4);
+      padding: 1px 4px;
+      border-radius: 3px;
+      text-transform: uppercase;
+    }
     .badge-rows {
       font-size: 10px;
       font-family: var(--font-mono);
@@ -4756,7 +5751,7 @@ export function generatePhysicalDataModelHtml(
       tablesData.forEach((table) => {
         const card = document.createElement('div');
         card.className = 'table-entity';
-        card.id = 'entity-' + table.name;
+        card.id = 'entity-' + table.id;
         card.style.left = table.x + 'px';
         card.style.top = table.y + 'px';
         card.style.width = (table.width || 340) + 'px';
@@ -4767,7 +5762,7 @@ export function generatePhysicalDataModelHtml(
           const nnBadge = !c.isNullable ? '<span class="col-nn">NN</span>' : '';
 
           return \`
-            <div class="column-row" id="col-\${table.name}-\${c.name}">
+            <div class="column-row" id="col-\${table.id}-\${c.name}">
               <div class="col-left">
                 \${pkBadge}
                 \${fkBadge}
@@ -4792,7 +5787,11 @@ export function generatePhysicalDataModelHtml(
               <span class="entity-name" title="\${table.name}">\${table.name}</span>
             </div>
             <div class="entity-badges">
-              \${table.isSpatial ? '<span class="badge-postgis">POSTGIS</span>' : ''}
+              \${table.spatialProvider === 'postgis'
+                ? '<span class="badge-postgis">POSTGIS</span>'
+                : table.spatialProvider === 'arcgis'
+                  ? '<span class="badge-arcgis">ARCGIS</span>'
+                  : ''}
               <span class="badge-rows">\${(table.estimatedRows || 0).toLocaleString()} r.</span>
             </div>
           </div>
@@ -4812,8 +5811,8 @@ export function generatePhysicalDataModelHtml(
         initTableResize(resizeHandle, table, card);
 
         // Highlight relations on hover
-        card.addEventListener('mouseenter', () => highlightConnected(table.name, true));
-        card.addEventListener('mouseleave', () => highlightConnected(table.name, false));
+        card.addEventListener('mouseenter', () => highlightConnected(table.id, true));
+        card.addEventListener('mouseleave', () => highlightConnected(table.id, false));
 
         tablesLayer.appendChild(card);
       });
@@ -4829,7 +5828,7 @@ export function generatePhysicalDataModelHtml(
         .replace(/"/g, '&quot;');
     }
 
-    let visibleTableNames = new Set(tablesData.map(t => t.name));
+    let visibleTableNames = new Set(tablesData.map(t => t.id));
 
     function applyMpdFilters() {
       const q = (document.getElementById('mpd-search-input')?.value || '').trim().toLowerCase();
@@ -4848,11 +5847,11 @@ export function generatePhysicalDataModelHtml(
                            (t.columns || []).some(c => c.name.toLowerCase().includes(q) || c.dataType.toLowerCase().includes(q));
           if (!hitTable) match = false;
         }
-        const card = document.getElementById('entity-' + t.name);
+        const card = document.getElementById('entity-' + t.id);
         if (card) {
           card.classList.toggle('filtered-hidden', !match);
         }
-        if (match) visibleTableNames.add(t.name);
+        if (match) visibleTableNames.add(t.id);
       });
 
       const activeRelsCount = relsData.filter(
@@ -4885,13 +5884,13 @@ export function generatePhysicalDataModelHtml(
         const targetCard = document.getElementById('entity-' + rel.targetTable);
         if (!sourceCard || !targetCard) return;
 
-        const sourceTable = tablesData.find(t => t.name === rel.sourceTable);
-        const targetTable = tablesData.find(t => t.name === rel.targetTable);
+        const sourceTable = tablesData.find(t => t.id === rel.sourceTable);
+        const targetTable = tablesData.find(t => t.id === rel.targetTable);
         if (!sourceTable || !targetTable) return;
 
         // Calculate card coordinates and centers
-        const sourceColEl = document.getElementById('col-' + rel.sourceTable + '-' + rel.sourceColumn);
-        const targetColEl = document.getElementById('col-' + rel.targetTable + '-' + rel.targetColumn);
+        const sourceColEl = document.getElementById('col-' + sourceTable.id + '-' + rel.sourceColumn);
+        const targetColEl = document.getElementById('col-' + targetTable.id + '-' + rel.targetColumn);
 
         const sWidth = sourceTable.width || sourceCard.offsetWidth || 340;
         const sHeight = sourceCard.offsetHeight || 220;
@@ -5087,7 +6086,7 @@ export function generatePhysicalDataModelHtml(
 
       tablesData.forEach(table => {
         table.width = width;
-        const card = document.getElementById('entity-' + table.name);
+        const card = document.getElementById('entity-' + table.id);
         if (card) card.style.width = width + 'px';
       });
       renderConnections();
@@ -5103,7 +6102,7 @@ export function generatePhysicalDataModelHtml(
         });
         const fitted = Math.min(Math.max(maxChars * 8.5 + 46, 270), 800);
         table.width = Math.round(fitted);
-        const card = document.getElementById('entity-' + table.name);
+        const card = document.getElementById('entity-' + table.id);
         if (card) card.style.width = table.width + 'px';
       });
       renderConnections();
@@ -5122,7 +6121,7 @@ export function generatePhysicalDataModelHtml(
           if (colHeights[c] < colHeights[minCol]) minCol = c;
         }
 
-        const card = document.getElementById('entity-' + table.name);
+        const card = document.getElementById('entity-' + table.id);
         const w = table.width || (card ? card.offsetWidth : 340);
         const h = card ? (card.offsetHeight || (46 + table.columns.length * 28 + 20)) : (46 + table.columns.length * 28 + 20);
 

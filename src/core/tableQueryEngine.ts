@@ -16,6 +16,7 @@ export type FilterOperator =
   | 'contains'
   | 'not_contains'
   | 'equals'
+  | 'exact_equals'
   | 'not_equals'
   | 'starts_with'
   | 'ends_with'
@@ -153,6 +154,12 @@ function evaluateSingleValue(
       }
       return cellText === ruleText;
     }
+    case 'exact_equals': {
+      const cell = String(rawCellVal ?? '');
+      return caseSensitive
+        ? cell === rawRuleVal
+        : cell.toLowerCase() === rawRuleVal.toLowerCase();
+    }
     case 'not_equals': {
       const numCell = Number(rawCellVal);
       const numRule = Number(rawRuleVal);
@@ -211,6 +218,7 @@ function evaluateRuleOnRow(
   if (
     rule.operator !== 'is_empty' &&
     rule.operator !== 'is_not_empty' &&
+    rule.operator !== 'exact_equals' &&
     rule.value.trim() === ''
   ) {
     return true;
@@ -258,6 +266,7 @@ export function queryAndSortFeatureIndices(
     r =>
       r.operator === 'is_empty' ||
       r.operator === 'is_not_empty' ||
+      r.operator === 'exact_equals' ||
       r.value.trim() !== ''
   );
 
@@ -347,7 +356,7 @@ export const EXPORT_FORMAT_OPTIONS: Array<{
   { format: 'geojson', label: 'GeoJSON (.geojson)', extension: '.geojson', supportsNonSpatial: true },
   { format: 'geopackage', label: 'OGC GeoPackage (.gpkg)', extension: '.gpkg', supportsNonSpatial: false },
   { format: 'shapefile', label: 'ESRI Shapefile (.zip)', extension: '.zip', supportsNonSpatial: false },
-  { format: 'filegdb', label: 'ESRI FileGDB (.gdb.zip)', extension: '.gdb.zip', supportsNonSpatial: true },
+  { format: 'filegdb', label: 'File Geodatabase archive (.gdb.zip)', extension: '.gdb.zip', supportsNonSpatial: true },
   { format: 'excel', label: 'Excel Workbook (.xlsx)', extension: '.xlsx', supportsNonSpatial: true },
   { format: 'csv', label: 'CSV Table (.csv)', extension: '.csv', supportsNonSpatial: true },
   { format: 'kml', label: 'Google Earth KML (.kml)', extension: '.kml', supportsNonSpatial: false },

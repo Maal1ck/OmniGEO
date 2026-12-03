@@ -1009,7 +1009,9 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                     const a = document.createElement('a');
                     a.href = url;
                     a.download = 'omnigeo_geodatabase.gdb.zip';
+                    document.body.appendChild(a);
                     a.click();
+                    document.body.removeChild(a);
                     URL.revokeObjectURL(url);
                   } finally {
                     setIsExportingGdbZip(false);
@@ -1020,14 +1022,26 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                     ? 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300'
                     : 'bg-sky-950/40 hover:bg-sky-900/50 text-sky-300 border-sky-700/50'
                 }`}
-                title={lang === 'fr' ? 'Exporter la selection ou le workspace en archive File Geodatabase (.gdb.zip)' : 'Export selected or all layers as an Esri File Geodatabase (.gdb.zip)'}
+                title={selectedIds.size > 0
+                  ? (lang === 'fr'
+                    ? `Exporter ${selectedIds.size} couche(s) sélectionnée(s) dans une archive File Geodatabase`
+                    : `Export ${selectedIds.size} selected layer(s) into one File Geodatabase ZIP archive`)
+                  : (lang === 'fr'
+                    ? 'Exporter toutes les couches de l’espace de travail dans une archive File Geodatabase'
+                    : 'Export all workspace layers into one File Geodatabase ZIP archive')}
               >
                 {isExportingGdbZip ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
                 ) : (
                   <Download className="w-3.5 h-3.5 text-sky-500" />
                 )}
-                <span>Export .gdb{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}</span>
+                <span>
+                  {selectedIds.size > 0
+                    ? (lang === 'fr'
+                      ? `Une archive .gdb.zip · ${selectedIds.size} sélectionnée(s)`
+                      : `One .gdb.zip · ${selectedIds.size} selected`)
+                    : (lang === 'fr' ? 'Une archive .gdb.zip · tout' : 'One .gdb.zip · all layers')}
+                </span>
               </button>
 
               {selectedIds.size > 0 && (

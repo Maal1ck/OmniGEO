@@ -62,6 +62,10 @@ interface ParsedFieldDescriptor {
   zScale?: number;
 }
 
+function isFieldNullable(flags: number): boolean {
+  return (flags & 0x01) !== 0;
+}
+
 interface ParsedGdbTable {
   fileName: string;
   tableName: string;
@@ -343,22 +347,51 @@ class ByteWriter {
 // ============================================================================
 
 const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
+const MILLISECONDS_PER_DAY = 86400000;
 
 function daysToIsoDate(days: number): string | null {
   if (!Number.isFinite(days)) return null;
-  const ms = EXCEL_EPOCH_MS + days * 86400000;
+  const ms = EXCEL_EPOCH_MS + days * MILLISECONDS_PER_DAY;
   const d = new Date(ms);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function daysToIsoDateOnly(days: number): string | null {
+  return daysToIsoDate(days)?.slice(0, 10) || null;
+}
+
+function daysToIsoDateTimeWithOffset(days: number, offsetMinutes: number): string | null {
+  if (!Number.isInteger(offsetMinutes) || Math.abs(offsetMinutes) > 14 * 60) return null;
+  const isoDate = daysToIsoDate(days);
+  if (!isoDate) return null;
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const absoluteOffset = Math.abs(offsetMinutes);
+  const hours = String(Math.floor(absoluteOffset / 60)).padStart(2, '0');
+  const minutes = String(absoluteOffset % 60).padStart(2, '0');
+  return `${isoDate.slice(0, -1)}${sign}${hours}:${minutes}`;
+}
+
+function fractionOfDayToIsoTime(fraction: number): string | null {
+  if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) return null;
+  const totalMilliseconds = Math.round(fraction * MILLISECONDS_PER_DAY);
+  if (totalMilliseconds === MILLISECONDS_PER_DAY) return '24:00:00';
+
+  const hours = Math.floor(totalMilliseconds / 3600000);
+  const minutes = Math.floor((totalMilliseconds % 3600000) / 60000);
+  const seconds = Math.floor((totalMilliseconds % 60000) / 1000);
+  const milliseconds = totalMilliseconds % 1000;
+  const base = [hours, minutes, seconds].map(value => String(value).padStart(2, '0')).join(':');
+  return milliseconds === 0 ? base : `${base}.${String(milliseconds).padStart(3, '0')}`;
 }
 
 function isoOrValueToDays(val: any): number | null {
   if (val === null || val === undefined || val === '') return null;
   if (typeof val === 'number' && Number.isFinite(val)) {
-    return (val - EXCEL_EPOCH_MS) / 86400000;
+    return (val - EXCEL_EPOCH_MS) / MILLISECONDS_PER_DAY;
   }
   const d = new Date(String(val));
   if (Number.isNaN(d.getTime())) return null;
-  return (d.getTime() - EXCEL_EPOCH_MS) / 86400000;
+  return (d.getTime() - EXCEL_EPOCH_MS) / MILLISECONDS_PER_DAY;
 }
 
 function formatGuid(bytes: Uint8Array): string {
@@ -943,7 +976,7 @@ function parseFieldDescriptions(tableBytes: Uint8Array, fieldDescOffset: number)
       if (defLen > 0) {
         r.readBytes(defLen);
       }
-      fields.push({ name, alias, fieldType, width, flag, nullable: (flag & 1) !== 0 });
+      fields.push({ name, alias, fieldType, width, flag, nullable: isFieldNullable(flag) });
     } else if (fieldType === 6) {
       // ObjectID
       if (r.pos + 2 > sectionEndOffset) break;
@@ -1011,7 +1044,7 @@ function parseFieldDescriptions(tableBytes: Uint8Array, fieldDescOffset: number)
         fieldType,
         width,
         flag,
-        nullable: (flag & 1) !== 0,
+        nullable: isFieldNullable(flag),
         wkt,
         geomFlags,
         hasZ,
@@ -1048,13 +1081,13 @@ function parseFieldDescriptions(tableBytes: Uint8Array, fieldDescOffset: number)
       } else {
         r.pos = sectionEndOffset;
       }
-      fields.push({ name, alias, fieldType, width, flag, nullable: (flag & 1) !== 0 });
+      fields.push({ name, alias, fieldType, width, flag, nullable: isFieldNullable(flag) });
     } else if (fieldType === 8 || fieldType === 10 || fieldType === 11 || fieldType === 12) {
       // Binary, GUID, GlobalID, or XML
       if (r.pos + 2 > sectionEndOffset) break;
       const width = r.readU8();
       const flag = r.readU8();
-      fields.push({ name, alias, fieldType, width, flag, nullable: (flag & 1) !== 0 });
+      fields.push({ name, alias, fieldType, width, flag, nullable: isFieldNullable(flag) });
     } else {
       // Fixed numeric, date, int64, and ArcGIS Pro date/time types
       if (r.pos + 2 > sectionEndOffset) break;
@@ -1066,7 +1099,7 @@ function parseFieldDescriptions(tableBytes: Uint8Array, fieldDescOffset: number)
       if (defLen > 0) {
         r.readBytes(defLen);
       }
-      fields.push({ name, alias, fieldType, width, flag, nullable: (flag & 1) !== 0 });
+      fields.push({ name, alias, fieldType, width, flag, nullable: isFieldNullable(flag) });
     }
   }
 
@@ -1374,25 +1407,25 @@ function parseSingleGdbTable(
         }
         case 14: { // DateOnly
           if (field.width === 4 && r.pos + 4 <= recordEnd) {
-            props[field.name] = daysToIsoDate(r.readI32());
+            props[field.name] = daysToIsoDateOnly(r.readI32());
           } else if (r.pos + 8 <= recordEnd) {
-            props[field.name] = daysToIsoDate(r.readF64());
+            props[field.name] = daysToIsoDateOnly(r.readF64());
           }
           break;
         }
         case 15: { // TimeOnly
           if (r.pos + 8 <= recordEnd) {
-            const frac = r.readF64();
-            props[field.name] = Number.isFinite(frac) ? String(frac) : null;
+            props[field.name] = fractionOfDayToIsoTime(r.readF64());
           }
           break;
         }
         case 16: { // TimestampOffset
-          const span = Math.min(Math.max(field.width || 10, 8), recordEnd - r.pos);
-          if (span >= 8) {
+          if (r.pos + 10 <= recordEnd) {
             const days = r.readF64();
-            if (span > 8) r.pos += span - 8;
-            props[field.name] = daysToIsoDate(days);
+            const offsetMinutes = r.readI16();
+            props[field.name] = daysToIsoDateTimeWithOffset(days, offsetMinutes);
+          } else if (r.pos + 8 <= recordEnd) {
+            props[field.name] = daysToIsoDate(r.readF64());
           }
           break;
         }
@@ -1710,20 +1743,23 @@ export async function parseFileGdbLayers(
     const detectedGeomType = isNonSpatial
       ? 'Unknown'
       : (detectGeometryType(geojson) !== 'Unknown' ? detectGeometryType(geojson) : mapGdbGeomType(parsed.geomTypeCode));
-    let fields = extractSchemaFields(geojson);
-    if (fields.length === 0 && parsed.fields.length > 0) {
-      fields = parsed.fields
-        .filter((f) => f.fieldType !== 7)
-        .map((f) => ({
-          name: f.name,
-          type: (f.fieldType === 0 || f.fieldType === 1 || f.fieldType === 2 || f.fieldType === 3 || f.fieldType === 6 || f.fieldType === 13)
-            ? 'number'
-            : (f.fieldType === 5 || f.fieldType === 14 || f.fieldType === 16)
-            ? 'date'
-            : 'string',
-          sampleValues: [],
-        }));
-    }
+    const inferredFields = extractSchemaFields(geojson);
+    const fields = parsed.fields
+      .filter((field) => field.fieldType !== 7)
+      .map((field) => {
+        const inferred = inferredFields.find((candidate) => candidate.name === field.name);
+        const type = field.fieldType === 0 || field.fieldType === 1 || field.fieldType === 2 ||
+          field.fieldType === 3 || field.fieldType === 6 || field.fieldType === 13
+          ? 'number'
+          : field.fieldType === 5 || field.fieldType === 14 || field.fieldType === 16
+          ? 'date'
+          : inferred?.type || 'string';
+        return {
+          name: field.name,
+          type,
+          sampleValues: inferred?.sampleValues || [],
+        };
+      });
     const validationIssues = isNonSpatial ? [] : validateDatasetGeometries(geojson, crs.code);
     const comment = commentsByTable.get(parsed.tableName.toLowerCase());
 
@@ -1948,6 +1984,9 @@ function buildBinaryGdbTableAndIndex(params: {
       if (col.fieldType === 7) {
         const geomBlob = encodeGdbGeometry(row.geometry, geomTypeCode, xOrigin, yOrigin, xyScale);
         if (!geomBlob) {
+          if (row.geometry) {
+            throw new Error('File Geodatabase export could not encode a non-empty feature geometry.');
+          }
           if (col.nullable) {
             nullBitmap[nullablePos >> 3] |= (1 << (nullablePos & 7));
           } else {
@@ -2106,11 +2145,46 @@ function buildBinaryGdbTableAndIndex(params: {
 }
 
 function datasetGeometryToGdbCode(ds: SpatialDataset): number {
+  const geometries = (ds.geojson?.features || [])
+    .map((feature: any) => feature?.geometry)
+    .filter((geometry: any) => geometry && geometry.type);
+  const geometryCodes = new Set<number>();
+
+  for (const geometry of geometries) {
+    switch (geometry.type) {
+      case 'Point':
+        geometryCodes.add(1);
+        break;
+      case 'MultiPoint':
+        geometryCodes.add(2);
+        break;
+      case 'LineString':
+      case 'MultiLineString':
+        geometryCodes.add(3);
+        break;
+      case 'Polygon':
+      case 'MultiPolygon':
+        geometryCodes.add(4);
+        break;
+      default:
+        throw new Error(
+          `File Geodatabase export does not support geometry type "${geometry.type}" in "${ds.name}".`
+        );
+    }
+  }
+
+  if (geometryCodes.size > 1) {
+    throw new Error(
+      `File Geodatabase layer "${ds.name}" contains incompatible geometry types. Export compatible geometries as separate layers.`
+    );
+  }
+  if (geometryCodes.size === 1) return Array.from(geometryCodes)[0];
+
   if (ds.isNonSpatial || ds.geometryType === 'Unknown') return 0;
   if (ds.geometryType === 'Point') return 1;
   if (ds.geometryType === 'MultiPoint') return 2;
   if (ds.geometryType === 'LineString' || ds.geometryType === 'MultiLineString') return 3;
-  return 4; // Polygon / MultiPolygon
+  return 4;
 }
 
 function escapeXml(str: string): string {

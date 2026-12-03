@@ -129,17 +129,17 @@ export const Header: React.FC<HeaderProps> = ({
   const section = SECTIONS[activeTab];
 
   return (
-    <header className={`h-[60px] shrink-0 border-b select-none z-[100] sticky top-0 flex items-center justify-between gap-4 px-5 backdrop-blur-md transition-colors ${
+    <header className={`h-[60px] shrink-0 border-b select-none z-[100] sticky top-0 flex items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5 backdrop-blur-md transition-colors ${
       theme === 'light'
         ? 'bg-[#F7FAF5]/95 border-[#D4DFD3] text-[#141F1D]'
         : 'bg-[#0D1413]/95 border-white/[0.06] text-stone-100'
     }`}>
       {/* Left: current section (brand + navigation live in the side rail) */}
-      <div className="flex min-w-0 items-center gap-4">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-4">
         <button type="button" className="md:hidden shrink-0" onClick={() => setActiveTab('craft')} title="OmniGeo by Maodo">
           <Logo size={30} />
         </button>
-        <div className="min-w-0 flex items-baseline gap-3">
+        <div className="min-w-0 flex items-baseline gap-2 sm:gap-3">
           {section.step && (
             <span className="font-mono text-[11px] font-semibold tracking-[0.18em] text-[var(--og-accent)]">{section.step}</span>
           )}

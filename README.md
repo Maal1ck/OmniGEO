@@ -46,6 +46,7 @@ OmniGeo provides a clean, modern, local-first processing workbench for GIS analy
 - **Multi-threaded Worker Pool:** Configurable concurrency limit to protect system memory and disk I/O.
 - **Per-file Pipeline Logging:** Detailed, timestamped execution steps (Inspect, CRS Transform, Validate, Serialize, Finalize).
 - **Failure Isolation:** Corrupt files fail independently without interrupting or stopping the remaining batch jobs.
+- **GIS Data Dictionary:** Import PostgreSQL metadata or an ArcGIS Pro JSON schema report to document tables, feature classes, and relationships; distinguish PostGIS from ArcGIS spatial layers, export a standalone HTML dictionary grouped by service, and compare two PostgreSQL/ArcGIS JSON snapshots in an HTML change report.
 ### 2.5 Groundbreaking GIS Engineering Capabilities
 1. **Spatial Pre-Flight Doctor & Auto-Repair:**
    - Heuristic coordinate axis-inversion ($X \leftrightarrow Y$ / Lat vs. Lon) diagnosis with confidence score and 1-click swap repair.

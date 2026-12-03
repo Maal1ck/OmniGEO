@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
   FileText,
   Archive,
+  Upload,
   RotateCcw,
   SlidersHorizontal
 } from 'lucide-react';
@@ -37,6 +38,7 @@ import {
   SAMPLE_POSTGRES_DATABASES, 
   generateStandaloneHtmlReport, 
   generatePhysicalDataModelHtml,
+  generateSchemaComparisonHtml,
   normalizeToPostgresType,
   categorizeDataType,
   parsePostgresDDL, 
@@ -45,6 +47,9 @@ import {
   computeTableProfile,
   generateProfileSheetExcelZip,
   generateProfileSheetCsv,
+  parseArcGisSchemaReport,
+  parseSchemaReportForComparison,
+  detectSpatialProvider,
   isBusinessTable,
   classifyTableFamily,
   getTableMetadataKey,
@@ -200,8 +205,13 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
   }, [isOpen, datasets, definedRelationships, usingWorkspaceSource]);
 
   // Source tab states
-  const [sourceMode, setSourceMode] = useState<'sql_query' | 'ddl_paste' | 'samples' | 'workspace' | 'python'>('sql_query');
+  const [sourceMode, setSourceMode] = useState<'sql_query' | 'arcgis_json' | 'ddl_paste' | 'samples' | 'workspace' | 'python' | 'compare_json'>('sql_query');
   const [jsonInput, setJsonInput] = useState<string>('');
+  const [comparisonBeforeJson, setComparisonBeforeJson] = useState('');
+  const [comparisonAfterJson, setComparisonAfterJson] = useState('');
+  const [comparisonBeforeName, setComparisonBeforeName] = useState('');
+  const [comparisonAfterName, setComparisonAfterName] = useState('');
+  const [comparisonHtml, setComparisonHtml] = useState<string | null>(null);
   const [ddlInput, setDdlInput] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [parseSuccess, setParseSuccess] = useState<string | null>(null);
@@ -357,6 +367,19 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadComparisonHtml = () => {
+    if (!comparisonHtml) return;
+    const blob = new Blob([comparisonHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `comparaison_schemas_${reportLang}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   // Print in clean window
   const handlePrint = (type: 'dict' | 'mpd' = 'dict') => {
     const htmlToPrint = type === 'dict' ? standaloneDataDictHtml : standaloneMpdHtml;
@@ -422,10 +445,12 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
         let isSp = !!t.isSpatial;
 
         const rawCols = Array.isArray(t.columns) ? t.columns : [];
+        let hasArcGisGeometryType = false;
         const columns: PostgresColumnSchema[] = rawCols.map((c: any, cIdx: number) => {
           totalCols++;
           const canonicalType = normalizeToPostgresType(c.dataType || 'text');
           const isGeom = !!c.isGeometry || canonicalType.toLowerCase().includes('geom');
+          if (/st_geometry|esri_geometry/i.test(canonicalType)) hasArcGisGeometryType = true;
           if (isGeom) isSp = true;
 
           const cat = categorizeDataType(canonicalType);
@@ -465,6 +490,9 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
           primaryKeys,
           foreignKeys: tableForeignKeys,
           isSpatial: isSp,
+          spatialProvider: t.spatialProvider === 'postgis' || t.spatialProvider === 'arcgis'
+            ? t.spatialProvider
+            : isSp ? (hasArcGisGeometryType ? 'arcgis' : 'postgis') : undefined,
           comment: t.comment,
         };
       });
@@ -495,6 +523,102 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
       setParseError(reportLang === 'fr' 
         ? `Erreur d'analyse JSON : ${e instanceof Error ? e.message : String(e)}`
         : `JSON parsing error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleParseArcGisJson = (rawInput = jsonInput) => {
+    setParseError(null);
+    setParseSuccess(null);
+    if (!rawInput.trim()) {
+      setParseError(reportLang === 'fr'
+        ? 'Veuillez sélectionner ou coller le rapport JSON exporté depuis ArcGIS Pro.'
+        : 'Please select or paste the JSON report exported from ArcGIS Pro.');
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(rawInput.trim());
+      const imported = parseArcGisSchemaReport(parsed);
+      const tableMetadata = { ...htmlConfig.tableMetadata };
+      Object.entries(imported.tableServices).forEach(([key, service]) => {
+        const existing = tableMetadata[key];
+        tableMetadata[key] = {
+          service,
+          description: existing?.description || '',
+          purpose: existing?.purpose || '',
+          nature: existing?.nature || '',
+          technicalIdentifier: existing?.technicalIdentifier || '',
+          businessIdentifier: existing?.businessIdentifier || '',
+          transversal: existing?.transversal || false,
+        };
+      });
+
+      handleUpdateHtmlConfig({ ...htmlConfig, tableMetadata });
+      setUsingWorkspaceSource(false);
+      setSchema(imported.schema);
+      setParseSuccess(reportLang === 'fr'
+        ? `Rapport ArcGIS chargé : ${imported.schema.tables.length} tables, ${imported.schema.summary.totalColumns} champs et ${imported.schema.relationships.length} relations.`
+        : `ArcGIS report loaded: ${imported.schema.tables.length} tables, ${imported.schema.summary.totalColumns} fields, and ${imported.schema.relationships.length} relationships.`);
+      setActiveTab('preview');
+    } catch (e) {
+      setParseError(reportLang === 'fr'
+        ? `Erreur d'analyse du rapport ArcGIS : ${e instanceof Error ? e.message : String(e)}`
+        : `ArcGIS report parsing error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleComparisonFile = (side: 'before' | 'after', file: File) => {
+    setParseError(null);
+    setParseSuccess(null);
+    setComparisonHtml(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        setParseError(isFr
+          ? 'Le fichier JSON n’a pas pu être lu comme texte.'
+          : 'The JSON file could not be read as text.');
+        return;
+      }
+      if (side === 'before') {
+        setComparisonBeforeJson(reader.result);
+        setComparisonBeforeName(file.name);
+      } else {
+        setComparisonAfterJson(reader.result);
+        setComparisonAfterName(file.name);
+      }
+    };
+    reader.onerror = () => setParseError(isFr
+      ? `Erreur de lecture du fichier : ${reader.error?.message || 'lecture impossible'}`
+      : `File read error: ${reader.error?.message || 'unable to read file'}`);
+    reader.readAsText(file);
+  };
+
+  const handleGenerateComparison = () => {
+    setParseError(null);
+    setParseSuccess(null);
+    setComparisonHtml(null);
+    if (!comparisonBeforeJson.trim() || !comparisonAfterJson.trim()) {
+      setParseError(isFr
+        ? 'Sélectionnez les deux versions JSON avant de lancer la comparaison.'
+        : 'Select both JSON versions before starting the comparison.');
+      return;
+    }
+    try {
+      const before = parseSchemaReportForComparison(comparisonBeforeJson);
+      const after = parseSchemaReportForComparison(comparisonAfterJson);
+      const html = generateSchemaComparisonHtml(before, after, reportLang, {
+        before: comparisonBeforeName || before.databaseName,
+        after: comparisonAfterName || after.databaseName,
+      });
+      setComparisonHtml(html);
+      const changeCount = (html.match(/class="status (?:added|removed|modified)"/g) || []).length;
+      setParseSuccess(isFr
+        ? `Comparaison générée : ${changeCount} changement(s) détecté(s).`
+        : `Comparison generated: ${changeCount} change(s) detected.`);
+    } catch (error) {
+      setParseError(isFr
+        ? `Erreur de comparaison : ${error instanceof Error ? error.message : String(error)}`
+        : `Comparison error: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
@@ -639,15 +763,27 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
     });
   }, [schema, mpdBusinessOnly, mpdSearchQuery, selectedMpdFamilyFilter, selectedMpdSchemaFilter, reportLang]);
 
-  const mpdTableNamesSet = useMemo(() => {
-    return new Set(mpdTables.map(t => t.name));
-  }, [mpdTables]);
-
   const mpdRelationships = useMemo(() => {
-    return (schema.relationships || []).filter(
-      r => mpdTableNamesSet.has(r.sourceTable) && mpdTableNamesSet.has(r.targetTable)
-    );
-  }, [schema, mpdTableNamesSet]);
+    const tableByReference = new Map<string, string | null>();
+    mpdTables.forEach(table => {
+      tableByReference.set(`${table.schema || 'public'}.${table.name}`.toLowerCase(), table.name);
+      const nameKey = table.name.toLowerCase();
+      tableByReference.set(nameKey, tableByReference.has(nameKey) ? null : table.name);
+    });
+    const resolve = (reference: string) => {
+      const normalized = reference.trim().replace(/^["']|["']$/g, '').toLowerCase();
+      const exact = tableByReference.get(normalized);
+      if (exact) return exact;
+      return tableByReference.get(normalized.split('.').pop() || normalized) || null;
+    };
+    return (schema.relationships || []).flatMap(relationship => {
+      const sourceTable = resolve(relationship.sourceTable);
+      const targetTable = resolve(relationship.targetTable);
+      return sourceTable && targetTable
+        ? [{ ...relationship, sourceTable, targetTable }]
+        : [];
+    });
+  }, [schema.relationships, mpdTables]);
 
   // Related tables for the selected table in MPD tab
   const mpdHighlightedRelations = useMemo(() => {
@@ -906,7 +1042,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                   theme === 'light' ? 'bg-white border-[#D4DFD3]' : 'bg-[#101817] border-stone-800'
                 }`}>
                   <span className="text-[10px] font-mono uppercase text-stone-500 font-semibold block">
-                    {isFr ? 'Couches PostGIS' : 'PostGIS Layers'}
+                    {isFr ? 'Tables spatiales' : 'Spatial Tables'}
                   </span>
                   <div className="text-2xl font-bold font-mono text-emerald-500 mt-0.5">{dictionaryScope.totalSpatialTables}</div>
                   <span className="text-[10px] text-stone-400 mt-1 block">
@@ -1008,7 +1144,13 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                       <tbody className={`divide-y ${theme === 'light' ? 'divide-[#E8EDE7]' : 'divide-stone-800/60'}`}>
                         {dictionaryScope.relationships.map((rel, idx) => (
                           <tr key={`rel-row-${rel.id || ''}-${rel.constraintName || ''}-${rel.sourceTable}-${rel.sourceColumn}-${rel.targetTable}-${idx}`} className="hover:bg-amber-500/5 transition-colors">
-                            <td className="py-2 px-4 text-stone-500 text-[11px]">{rel.management === 'sql' ? rel.constraintName : isFr ? 'Relation métier documentée' : 'Documented business relationship'}</td>
+                            <td className="py-2 px-4 text-stone-500 text-[11px]">
+                              {rel.management === 'sql'
+                                ? rel.constraintName
+                                : rel.management === 'arcgis'
+                                  ? `${isFr ? 'Classe ArcGIS' : 'ArcGIS relationship'} · ${rel.constraintName}`
+                                  : isFr ? 'Relation métier documentée' : 'Documented business relationship'}
+                            </td>
                             <td className="py-2 px-4 font-bold text-amber-500">
                               {rel.sourceTable}.<span className="underline">{rel.sourceColumn}</span>
                             </td>
@@ -1148,7 +1290,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                     >
                       <option value="all">{isFr ? 'Toutes les tables' : 'All Tables'}</option>
                       <option value="business">{isFr ? 'Tables métiers uniquement' : 'Business Tables Only'}</option>
-                      <option value="spatial">{isFr ? 'Couches spatiales (PostGIS)' : 'Spatial Layers (PostGIS)'}</option>
+                      <option value="spatial">{isFr ? 'Couches spatiales' : 'Spatial Layers'}</option>
                       <option value="tabular">{isFr ? 'Tables tabulaires' : 'Tabular Tables'}</option>
                       <option value="system">{isFr ? 'Tables système / techniques' : 'System / Technical Tables'}</option>
                     </select>
@@ -1164,7 +1306,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                       }`}
                     >
                       <option value="all">{isFr ? 'Tous les types' : 'All Types'}</option>
-                      <option value="Spatial (PostGIS)">Spatial (PostGIS)</option>
+                      <option value="Spatial (GIS)">Spatial (GIS)</option>
                       <option value="Numeric">{isFr ? 'Numérique' : 'Numeric'}</option>
                       <option value="Text / String">{isFr ? 'Texte' : 'Text / String'}</option>
                       <option value="Temporal (Date/Time)">{isFr ? 'Temporel' : 'Temporal'}</option>
@@ -1219,6 +1361,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                   const isCollapsed = expandedTables[table.name] === false;
                   const tableFamily = classifyTableFamily(table, schema.tables || [], reportLang);
                   const isBiz = isBusinessTable(table);
+                  const spatialProvider = detectSpatialProvider(table);
 
                   return (
                     <div 
@@ -1244,9 +1387,19 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                           <span className="text-[10px] font-sans font-semibold px-2 py-0.5 rounded bg-slate-500/15 text-slate-300 border border-slate-500/30">
                             {tableFamily}
                           </span>
-                          {table.isSpatial && (
+                          {spatialProvider === 'postgis' && (
                             <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 uppercase">
                               {isFr ? 'COUCHE POSTGIS' : 'POSTGIS LAYER'}
+                            </span>
+                          )}
+                          {spatialProvider === 'arcgis' && (
+                            <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 uppercase">
+                              {isFr ? 'COUCHE ARCGIS' : 'ARCGIS LAYER'}
+                            </span>
+                          )}
+                          {table.isSpatial && !spatialProvider && (
+                            <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-300 border border-slate-500/30 uppercase">
+                              {isFr ? 'COUCHE SPATIALE' : 'SPATIAL LAYER'}
                             </span>
                           )}
                           {!isBiz && (
@@ -1732,9 +1885,14 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                         </div>
 
                         <div className="flex items-center space-x-1.5 shrink-0">
-                          {table.isSpatial && (
+                          {detectSpatialProvider(table) === 'postgis' && (
                             <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                               POSTGIS
+                            </span>
+                          )}
+                          {detectSpatialProvider(table) === 'arcgis' && (
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                              ARCGIS
                             </span>
                           )}
                           <span className="text-[10px] font-mono text-slate-400">
@@ -1934,10 +2092,12 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
               <div className="flex flex-wrap gap-2 border-b border-stone-800 pb-3">
                 {[
                   { id: 'sql_query' as const, label: isFr ? '1. Requête SQL d\'extraction pgAdmin (1-Clic)' : '1. SQL Extractor Query for pgAdmin' },
-                  { id: 'ddl_paste' as const, label: isFr ? '2. Coller un script DDL (CREATE TABLE)' : '2. Paste DDL Script (CREATE TABLE)' },
-                  { id: 'samples' as const, label: isFr ? '3. Bases de Données d\'Exemple SIG' : '3. Sample GIS Databases' },
-                  { id: 'workspace' as const, label: isFr ? `4. Couches Actives de l'Atelier (${(datasets || []).length})` : `4. Active Workspace Layers (${(datasets || []).length})` },
-                  { id: 'python' as const, label: isFr ? '5. Script Python d\'Inspection' : '5. Python Inspector Script' },
+                  { id: 'arcgis_json' as const, label: isFr ? '2. Rapport de schéma ArcGIS Pro (JSON)' : '2. ArcGIS Pro Schema Report (JSON)' },
+                  { id: 'ddl_paste' as const, label: isFr ? '3. Coller un script DDL (CREATE TABLE)' : '3. Paste DDL Script (CREATE TABLE)' },
+                  { id: 'samples' as const, label: isFr ? '4. Bases de Données d\'Exemple SIG' : '4. Sample GIS Databases' },
+                  { id: 'workspace' as const, label: isFr ? `5. Couches Actives de l'Atelier (${(datasets || []).length})` : `5. Active Workspace Layers (${(datasets || []).length})` },
+                  { id: 'python' as const, label: isFr ? '6. Script Python d\'Inspection' : '6. Python Inspector Script' },
+                  { id: 'compare_json' as const, label: isFr ? '7. Comparer deux rapports JSON' : '7. Compare two JSON reports' },
                 ].map(tab => (
                   <button
                     key={`tab-btn-${tab.id}`}
@@ -2017,6 +2177,125 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                     >
                       {isFr ? 'Analyser le JSON & Générer le Rapport' : 'Analyze JSON & Generate Report'}
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-view 2: ArcGIS Pro Schema Report */}
+              {sourceMode === 'arcgis_json' && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-100 leading-relaxed">
+                    {isFr
+                      ? 'Importez le JSON « Schema Report » exporté depuis ArcGIS Pro. Les tables, classes d’entités, champs et classes de relation ArcGIS seront intégrés au dictionnaire.'
+                      : 'Import the JSON Schema Report exported from ArcGIS Pro. Tables, feature classes, fields, and ArcGIS relationship classes will be added to the dictionary.'}
+                  </div>
+
+                  <label className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-dashed border-stone-600 bg-stone-900 hover:border-amber-500 text-stone-200 text-xs font-semibold cursor-pointer transition-colors">
+                    <Upload className="w-4 h-4 text-amber-500" />
+                    <span>{isFr ? 'Sélectionner un fichier JSON ArcGIS Pro' : 'Choose an ArcGIS Pro JSON file'}</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="sr-only"
+                      onChange={event => {
+                        const file = event.target.files?.[0];
+                        if (!file) return;
+                        setParseError(null);
+                        setParseSuccess(null);
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setJsonInput(reader.result);
+                            handleParseArcGisJson(reader.result);
+                          } else {
+                            setParseError(isFr
+                              ? 'Le fichier JSON n’a pas pu être lu comme texte.'
+                              : 'The JSON file could not be read as text.');
+                          }
+                        };
+                        reader.onerror = () => setParseError(isFr
+                          ? `Erreur de lecture du fichier : ${reader.error?.message || 'lecture impossible'}`
+                          : `File read error: ${reader.error?.message || 'unable to read file'}`);
+                        reader.readAsText(file);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  <div className="space-y-2">
+                    <label className="text-xs font-semibold text-stone-300 block">
+                      {isFr ? 'Ou collez le contenu du rapport ArcGIS Pro :' : 'Or paste the ArcGIS Pro report contents:'}
+                    </label>
+                    <textarea
+                      value={jsonInput}
+                      onChange={event => setJsonInput(event.target.value)}
+                      placeholder='{ "datasetType": "DEWorkspace", "datasets": [...] }'
+                      className="w-full h-48 p-3 bg-stone-900 border border-stone-800 rounded-xl text-xs font-mono text-stone-200 outline-none focus:border-amber-500"
+                    />
+                    <button
+                      onClick={() => handleParseArcGisJson()}
+                      className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-xs transition-all shadow-md"
+                    >
+                      {isFr ? 'Analyser le rapport ArcGIS & Générer le Dictionnaire' : 'Analyze ArcGIS Report & Generate Dictionary'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {sourceMode === 'compare_json' && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-violet-500/10 border border-violet-500/30 text-xs text-violet-100 leading-relaxed">
+                    {isFr
+                      ? 'Importez deux exports JSON PostgreSQL ou ArcGIS Pro. Le rapport autonome relève les tables, champs, types, nullabilités, valeurs par défaut, clés et relations ajoutés, supprimés ou modifiés.'
+                      : 'Import two PostgreSQL or ArcGIS Pro JSON exports. The standalone report identifies added, removed, or modified tables, columns, types, nullability, defaults, keys, and relationships.'}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {([
+                      { side: 'before' as const, title: isFr ? 'Version précédente' : 'Previous version', name: comparisonBeforeName },
+                      { side: 'after' as const, title: isFr ? 'Version actuelle' : 'Current version', name: comparisonAfterName },
+                    ]).map(version => (
+                      <label key={version.side} className="flex flex-col gap-2 p-4 rounded-xl border border-dashed border-stone-600 bg-stone-900 hover:border-violet-500 cursor-pointer transition-colors">
+                        <span className="text-xs font-bold text-stone-200">{version.title}</span>
+                        <span className="text-[11px] text-stone-400 truncate">
+                          {version.name || (isFr ? 'Aucun fichier sélectionné' : 'No file selected')}
+                        </span>
+                        <span className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-stone-800 text-xs font-semibold text-stone-200">
+                          <Upload className="w-4 h-4 text-violet-400" />
+                          {isFr ? 'Choisir un fichier JSON' : 'Choose a JSON file'}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="sr-only"
+                          onChange={event => {
+                            const file = event.target.files?.[0];
+                            if (file) handleComparisonFile(version.side, file);
+                            event.target.value = '';
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-3 items-center">
+                    <button
+                      type="button"
+                      onClick={handleGenerateComparison}
+                      disabled={!comparisonBeforeJson || !comparisonAfterJson}
+                      className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs transition-all"
+                    >
+                      {isFr ? 'Générer le rapport de comparaison' : 'Generate comparison report'}
+                    </button>
+                    {comparisonHtml && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadComparisonHtml}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-all"
+                      >
+                        {isFr ? 'Télécharger le rapport HTML' : 'Download HTML report'}
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

@@ -20,10 +20,7 @@ import {
   Eye, 
   EyeOff, 
   Palette, 
-  Calculator, 
-  PieChart, 
   Download, 
-  ChevronDown, 
   Sparkles,
   PanelLeftClose,
   PanelLeftOpen,
@@ -38,10 +35,8 @@ import {
   Filter,
   Plus,
   Trash2,
-  Edit3
 } from 'lucide-react';
 import { SpatialDataset, ConversionJob, SupportedFormat } from '../types/gis';
-import { SurfaceUnit } from '../core/spatialAnalytics';
 import { getCRSByCode } from '../core/crsDefinitions';
 import { reprojectGeoJSON } from '../core/crsEngine';
 import {
@@ -60,9 +55,6 @@ interface MapPreviewProps {
   datasets: SpatialDataset[];
   onSelectDataset: (dataset: SpatialDataset) => void;
   processedJob?: ConversionJob | null;
-  onCalculateSurfaces?: (unit: SurfaceUnit) => void;
-  onOpenAggregationModal?: () => void;
-  onOpenTableEditor?: (datasetId: string) => void;
   isOverlayOpen?: boolean;
 }
 
@@ -92,9 +84,6 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   datasets,
   onSelectDataset,
   processedJob,
-  onCalculateSurfaces,
-  onOpenAggregationModal,
-  onOpenTableEditor,
   isOverlayOpen = false,
 }) => {
   const { t, lang } = useI18n();
@@ -230,11 +219,12 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const [swipePosition, setSwipePosition] = useState(50);
   const [isDraggingSwipe, setIsDraggingSwipe] = useState(false);
   const [selectedFeatureProps, setSelectedFeatureProps] = useState<Record<string, any> | null>(null);
-  const [activeBottomTab, setActiveBottomTab] = useState<'attributes' | 'metadata' | 'validation'>('attributes');
-  const [attributeTableHeight, setAttributeTableHeight] = useState(256);
+  const [activeBottomTab, setActiveBottomTab] = useState<'attributes' | 'query' | 'metadata' | 'validation'>('query');
+  const [attributeTableHeight, setAttributeTableHeight] = useState(() =>
+    Math.min(256, Math.max(120, Math.floor(window.innerHeight * 0.55)))
+  );
   const [isResizingAttributeTable, setIsResizingAttributeTable] = useState(false);
   const [queryConfig, setQueryConfig] = useState<TableQueryConfig>(() => createDefaultTableQueryConfig());
-  const [showQueryBuilder, setShowQueryBuilder] = useState(false);
   const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [exportFormat, setExportFormat] = useState<SupportedFormat>('geojson');
@@ -246,15 +236,22 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const [mapProjectionWarning, setMapProjectionWarning] = useState<string | null>(null);
   const [outputProjectionError, setOutputProjectionError] = useState<string | null>(null);
   const attributeTableResizeRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
-  const maxAttributeTableHeight = Math.max(160, Math.floor(window.innerHeight * 0.75));
+  const maxAttributeTableHeight = Math.max(120, Math.floor(window.innerHeight * 0.55));
 
   // Cartographic Legend & Symbology States (Rendered outside the map frame to eliminate glitches)
-  const [isLegendOpen, setIsLegendOpen] = useState(true);
+  const [isLegendOpen, setIsLegendOpen] = useState(() => window.innerWidth >= 1024);
   const [layerColor, setLayerColor] = useState<string>('#E96A17');
   const [layerOpacity, setLayerOpacity] = useState<number>(0.85);
   const [isLayerVisible, setIsLayerVisible] = useState<boolean>(true);
-  const [isSurfaceMenuOpen, setIsSurfaceMenuOpen] = useState(false);
-  const surfaceMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const handleViewportResize = () => {
+      const maxHeight = Math.max(120, Math.floor(window.innerHeight * 0.55));
+      setAttributeTableHeight(height => Math.min(height, maxHeight));
+      if (window.innerWidth < 1024) setIsLegendOpen(false);
+    };
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
 
   // Resize Leaflet when the outer legend dock opens/closes
   useEffect(() => {
@@ -280,17 +277,6 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     }, 80);
     return () => clearTimeout(timer);
   }, [attributeTableHeight]);
-
-  // Close surface menu on click outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (surfaceMenuRef.current && !surfaceMenuRef.current.contains(e.target as Node)) {
-        setIsSurfaceMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   // Handle Swipe dragging
   const handleMapMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -887,7 +873,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         },
       ],
     }));
-    setShowQueryBuilder(true);
+    setActiveBottomTab('query');
   };
 
   const updateFilterRule = (id: string, patch: Partial<{ field: string; operator: FilterOperator; value: string }>) => {
@@ -996,10 +982,10 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
       theme === 'light' ? 'bg-[#F7FAF5] text-stone-900' : 'bg-[#0D1413] text-[#EAEEE8]'
     }`}>
       {/* Top Map Control Bar */}
-      <div className={`h-12 border-b px-4 flex items-center justify-between text-xs flex-shrink-0 transition-colors ${
+      <div className={`min-h-12 border-b px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs flex-shrink-0 transition-colors ${
         theme === 'light' ? 'border-[#D4DFD3] bg-[#F7FAF5]' : 'border-stone-800 bg-[#101917]'
       }`}>
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           {/* Toggle Legend Sidebar Outside Map Frame */}
           <button
             onClick={() => setIsLegendOpen(!isLegendOpen)}
@@ -1055,7 +1041,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         </div>
 
         {/* Map View & Analytical Controls */}
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
 
           {/* Zoom to extent */}
           <button
@@ -1068,109 +1054,8 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
             title="Zoom to layer extent"
           >
             <Maximize2 className="w-3.5 h-3.5 text-amber-500" />
-            <span>{t.map.extentBtn}</span>
+            <span className="hidden sm:inline">{t.map.extentBtn}</span>
           </button>
-
-          {/* Calculate Surface Button Dropdown */}
-          {onCalculateSurfaces && (
-            <div className="relative" ref={surfaceMenuRef}>
-              <button
-                onClick={() => setIsSurfaceMenuOpen(!isSurfaceMenuOpen)}
-                className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition-all shadow-sm text-xs"
-                title="Calculate geodesic surface area as new column"
-              >
-                <Calculator className="w-3.5 h-3.5" />
-                <span>{t.map.calcSurfaces}</span>
-                <ChevronDown className="w-3 h-3 ml-0.5" />
-              </button>
-
-              {isSurfaceMenuOpen && (
-                <div className={`absolute right-0 mt-1.5 w-48 rounded-xl border p-1 z-40 text-xs shadow-2xl ${
-                  theme === 'light'
-                    ? 'bg-white border-[#D4DFD3] text-stone-900 shadow-stone-400/25'
-                    : 'bg-[#131D1B] border-stone-700 text-stone-200 shadow-stone-950/80'
-                }`}>
-                  <div className={`px-2.5 py-1 text-[10px] font-mono uppercase font-semibold ${
-                    theme === 'light' ? 'text-stone-500' : 'text-stone-400'
-                  }`}>
-                    {t.map.selectUnit}:
-                  </div>
-                  <button
-                    onClick={() => {
-                      onCalculateSurfaces('ha');
-                      setIsSurfaceMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                      theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-stone-800 text-stone-200 hover:text-amber-300'
-                    }`}
-                  >
-                    <span>{t.map.unitHa}</span>
-                    <span className={`font-mono text-[10px] font-bold ${theme === 'light' ? 'text-amber-700' : 'text-amber-400'}`}>+surface_ha</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      onCalculateSurfaces('m2');
-                      setIsSurfaceMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                      theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-stone-800 text-stone-200 hover:text-amber-300'
-                    }`}
-                  >
-                    <span>{t.map.unitM2}</span>
-                    <span className={`font-mono text-[10px] font-bold ${theme === 'light' ? 'text-amber-700' : 'text-amber-400'}`}>+surface_m2</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      onCalculateSurfaces('km2');
-                      setIsSurfaceMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                      theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-stone-800 text-stone-200 hover:text-amber-300'
-                    }`}
-                  >
-                    <span>{t.map.unitKm2}</span>
-                    <span className={`font-mono text-[10px] font-bold ${theme === 'light' ? 'text-amber-700' : 'text-amber-400'}`}>+surface_km2</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      onCalculateSurfaces('acres');
-                      setIsSurfaceMenuOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
-                      theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-stone-800 text-stone-200 hover:text-amber-300'
-                    }`}
-                  >
-                    <span>{t.map.unitAcres}</span>
-                    <span className={`font-mono text-[10px] font-bold ${theme === 'light' ? 'text-amber-700' : 'text-amber-400'}`}>+surface_acres</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Aggregate Attributes Trigger */}
-          {onOpenAggregationModal && (
-            <button
-              onClick={onOpenAggregationModal}
-              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all shadow-sm ${
-                theme === 'light'
-                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-                  : 'bg-[#182523] hover:bg-[#1D2D2A] text-orange-300 border-orange-600/50'
-              }`}
-              title="Aggregate fields by category & append summary columns"
-            >
-              <PieChart className="w-3.5 h-3.5 text-amber-500" />
-              <span className="hidden sm:inline">{t.map.aggregateBtn}</span>
-            </button>
-          )}
 
           {/* Compare toggle if output exists */}
           {processedJob?.outputGeojson && (
@@ -1217,11 +1102,11 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
       </div>
 
       {/* Main Workspace Body: Legend Sidebar OUTSIDE Map Frame + Map Canvas Area */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
         
         {/* DEDICATED CARTOGRAPHIC MULTI-LAYER & LEGEND SIDEBAR (Outside map frame to eliminate Leaflet resize glitches) */}
         {isLegendOpen && (
-          <aside className={`w-80 lg:w-88 flex-shrink-0 border-r flex flex-col h-full z-10 shadow-xl overflow-y-auto transition-colors ${
+          <aside className={`absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] flex-shrink-0 border-r flex flex-col h-full shadow-xl overflow-y-auto transition-colors lg:relative lg:inset-auto lg:z-10 lg:max-w-none lg:w-80 xl:w-88 ${
             theme === 'light'
               ? 'border-[#D4DFD3] bg-[#F7FAF5] text-stone-900'
               : 'border-stone-800 bg-[#0E1715] text-[#EAEEE8]'
@@ -1680,40 +1565,6 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                     {t.map.quickActions}:
                   </span>
                   
-                  {onCalculateSurfaces && dataset.geometryType.includes('Polygon') && (
-                    <button
-                      onClick={() => onCalculateSurfaces('ha')}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border transition-colors ${
-                        theme === 'light'
-                          ? 'bg-white hover:bg-stone-50 text-stone-800 hover:text-amber-800 border-[#C2D2C2]'
-                          : 'bg-[#15211F] hover:bg-[#1B2A27] text-stone-200 hover:text-amber-300 border-stone-800'
-                      }`}
-                    >
-                      <span className="flex items-center space-x-2">
-                        <Calculator className="w-3.5 h-3.5 text-amber-500" />
-                        <span>{t.craft.calcHaBtn}</span>
-                      </span>
-                      <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400 font-bold">+column</span>
-                    </button>
-                  )}
-
-                  {onOpenAggregationModal && (
-                    <button
-                      onClick={onOpenAggregationModal}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border transition-colors ${
-                        theme === 'light'
-                          ? 'bg-white hover:bg-stone-50 text-stone-800 hover:text-orange-800 border-[#C2D2C2]'
-                          : 'bg-[#15211F] hover:bg-[#1B2A27] text-stone-200 hover:text-orange-300 border-stone-800'
-                      }`}
-                    >
-                      <span className="flex items-center space-x-2">
-                        <PieChart className="w-3.5 h-3.5 text-orange-500" />
-                        <span>{t.map.aggregateBtn}</span>
-                      </span>
-                      <span className="font-mono text-[10px] text-orange-600 dark:text-orange-400 font-bold">Group Σ</span>
-                    </button>
-                  )}
-
                   <button
                     onClick={fitCurrentBounds}
                     className={`w-full flex items-center justify-center space-x-2 px-3 py-2 rounded-xl border transition-colors ${
@@ -1844,19 +1695,21 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
             <div className="absolute left-1/2 top-1/2 h-1 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full bg-stone-500/60 group-hover:bg-amber-500" />
           </div>
           <div
-            style={{ height: `${attributeTableHeight}px` }}
-            className={`border-t flex flex-col flex-shrink-0 transition-colors ${
+            style={{ height: `${attributeTableHeight}px`, maxHeight: `${maxAttributeTableHeight}px` }}
+            className={`border-t flex flex-col flex-shrink-0 min-h-0 min-w-0 transition-colors ${
             theme === 'light' ? 'border-[#D4DFD3] bg-[#F7FAF5]' : 'border-stone-800 bg-[#0F1716]'
           }`}
           >
             {/* Tabs header */}
-            <div className={`flex items-center justify-between px-4 h-10 border-b transition-colors ${
+            <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b transition-colors ${
               theme === 'light' ? 'border-[#D4DFD3] bg-[#E9EEE7]' : 'border-stone-800 bg-[#0B1210]'
             }`}>
-              <div className="flex items-center space-x-1">
+              <div role="tablist" className="flex flex-wrap items-center gap-1">
                 <button
+                  role="tab"
+                  aria-selected={activeBottomTab === 'attributes'}
                   onClick={() => setActiveBottomTab('attributes')}
-                  className={`flex items-center space-x-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                     activeBottomTab === 'attributes'
                       ? (theme === 'light'
                           ? 'bg-white text-amber-800 font-bold shadow-xs'
@@ -1871,8 +1724,33 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                 </button>
 
                 <button
+                  role="tab"
+                  aria-selected={activeBottomTab === 'query'}
+                  onClick={() => setActiveBottomTab('query')}
+                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    activeBottomTab === 'query'
+                      ? (theme === 'light'
+                          ? 'bg-white text-amber-800 font-bold shadow-xs'
+                          : 'bg-stone-800 text-amber-300 font-semibold')
+                      : (theme === 'light'
+                          ? 'text-stone-600 hover:text-stone-900'
+                          : 'text-stone-400 hover:text-stone-200')
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>{isFr ? 'Moteur de requêtes' : 'Query Engine'}</span>
+                  {queryConfig.rules.length > 0 && (
+                    <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-stone-950">
+                      {queryConfig.rules.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  role="tab"
+                  aria-selected={activeBottomTab === 'metadata'}
                   onClick={() => setActiveBottomTab('metadata')}
-                  className={`flex items-center space-x-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                     activeBottomTab === 'metadata'
                       ? (theme === 'light'
                           ? 'bg-white text-amber-800 font-bold shadow-xs'
@@ -1887,8 +1765,10 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                 </button>
 
                 <button
+                  role="tab"
+                  aria-selected={activeBottomTab === 'validation'}
                   onClick={() => setActiveBottomTab('validation')}
-                  className={`flex items-center space-x-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                     activeBottomTab === 'validation'
                       ? (theme === 'light'
                           ? 'bg-white text-amber-800 font-bold shadow-xs'
@@ -1904,103 +1784,17 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               </div>
 
               {activeBottomTab === 'attributes' && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {/* Selection counter badge */}
+                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:justify-end">
                   {selectedRowIndices.size > 0 && (
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center gap-1">
-                      <CheckSquare className="w-3 h-3" />
-                      <span>
-                        {selectedRowIndices.size} {isFr ? 'sélectionnée(s)' : 'selected'}
-                      </span>
+                    <span className="px-2 py-1 rounded-md text-[11px] font-mono font-bold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                      {selectedRowIndices.size} {isFr ? 'sélectionnées' : 'selected'}
                     </span>
                   )}
-
-                  {/* Search Column Selector */}
-                  <select
-                    value={queryConfig.searchColumn}
-                    onChange={(e) => {
-                      setQueryConfig(prev => ({ ...prev, searchColumn: e.target.value }));
-                      setTablePage(0);
-                    }}
-                    className={`border rounded-md px-2 py-0.5 text-xs font-mono focus:outline-none focus:border-amber-500 ${
-                      theme === 'light'
-                        ? 'bg-white border-[#C2D2C2] text-stone-800'
-                        : 'bg-[#0D1413] border-stone-700 text-stone-200'
-                    }`}
-                    title={isFr ? 'Colonne de recherche' : 'Search column'}
-                  >
-                    <option value="__all__">{isFr ? 'Toutes colonnes' : 'All columns'}</option>
-                    {dataset?.fields.map(f => (
-                      <option key={f.name} value={f.name}>{f.name}</option>
-                    ))}
-                  </select>
-
-                  {/* Search Input */}
-                  <div className="relative">
-                    <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400" />
-                    <input
-                      type="text"
-                      placeholder={t.map.filterRowsPlaceholder}
-                      value={queryConfig.globalSearch}
-                      onChange={(e) => {
-                        setQueryConfig(prev => ({ ...prev, globalSearch: e.target.value }));
-                        setTablePage(0);
-                      }}
-                      className={`border rounded-md px-2 pl-7 py-0.5 text-xs w-40 sm:w-52 focus:outline-none focus:border-amber-500 ${
-                        theme === 'light'
-                          ? 'bg-white border-[#C2D2C2] text-stone-900 placeholder-stone-400'
-                          : 'bg-[#0D1413] border-stone-700 text-stone-100 placeholder-stone-500'
-                      }`}
-                    />
-                  </div>
-
-                  {/* Fuzzy Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQueryConfig(prev => ({ ...prev, fuzzySearch: !prev.fuzzySearch }));
-                      setTablePage(0);
-                    }}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
-                      queryConfig.fuzzySearch
-                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
-                        : theme === 'light'
-                        ? 'bg-white border-stone-300 text-stone-600 hover:bg-stone-100'
-                        : 'bg-stone-900 border-stone-700 text-stone-400 hover:text-stone-200'
-                    }`}
-                    title={isFr ? 'Recherche floue (tolère les fautes de frappe et accents)' : 'Fuzzy search (tolerates typos & accents)'}
-                  >
-                    ~ {isFr ? 'Flou' : 'Fuzzy'}
-                  </button>
-
-                  {/* Advanced Rules Filter Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setShowQueryBuilder(v => !v)}
-                    className={`flex items-center space-x-1 px-2 py-0.5 rounded-md text-xs border transition-colors cursor-pointer ${
-                      showQueryBuilder || queryConfig.rules.length > 0
-                        ? 'bg-amber-500/20 border-amber-500 text-amber-400 font-bold'
-                        : theme === 'light'
-                        ? 'bg-white border-stone-300 text-stone-700 hover:bg-stone-100'
-                        : 'bg-stone-900 border-stone-700 text-stone-300 hover:bg-stone-800'
-                    }`}
-                    title={isFr ? 'Moteur de requêtes & filtres multi-critères' : 'Multi-rule query & filter builder'}
-                  >
-                    <Filter className="w-3 h-3" />
-                    <span className="hidden md:inline">{isFr ? 'Filtres' : 'Query'}</span>
-                    {queryConfig.rules.length > 0 && (
-                      <span className="px-1 rounded bg-amber-500 text-stone-950 text-[10px] font-mono font-bold">
-                        {queryConfig.rules.length}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Multi-format Export Scope + Format + Button */}
-                  <div className="flex items-center space-x-1 pl-1 border-l border-stone-700/50">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <select
                       value={exportScope}
                       onChange={(e) => setExportScope(e.target.value as 'selected' | 'filtered' | 'all')}
-                      className={`border rounded-md px-1.5 py-0.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
+                      className={`max-w-[155px] border rounded-md px-1.5 py-1.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
                         theme === 'light'
                           ? 'bg-white border-[#C2D2C2] text-stone-800'
                           : 'bg-[#0D1413] border-stone-700 text-stone-200'
@@ -2021,7 +1815,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                     <select
                       value={exportFormat}
                       onChange={(e) => setExportFormat(e.target.value as SupportedFormat)}
-                      className={`border rounded-md px-1.5 py-0.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
+                      className={`max-w-[185px] border rounded-md px-1.5 py-1.5 text-[11px] font-mono focus:outline-none focus:border-amber-500 ${
                         theme === 'light'
                           ? 'bg-white border-[#C2D2C2] text-stone-800'
                           : 'bg-[#0D1413] border-stone-700 text-stone-200'
@@ -2039,31 +1833,14 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                       type="button"
                       disabled={isExportingSubset || !dataset}
                       onClick={handleExportRecords}
-                      className="flex items-center space-x-1 px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 disabled:opacity-40 transition-colors cursor-pointer"
+                      className="flex items-center space-x-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 disabled:opacity-40 transition-colors cursor-pointer"
                       title={isFr ? 'Exporter les enregistrements dans le format choisi' : 'Export records in chosen format'}
                     >
                       <Download className="w-3 h-3" />
-                      <span className="hidden sm:inline">
-                        {isExportingSubset ? '...' : (isFr ? 'Exporter' : 'Export')}
-                      </span>
+                      <span>{isExportingSubset ? '...' : (isFr ? 'Exporter' : 'Export')}</span>
                     </button>
                   </div>
 
-                  {onOpenTableEditor && dataset && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenTableEditor(dataset.id)}
-                      className={`flex items-center space-x-1 px-2 py-0.5 rounded-md text-xs border transition-colors cursor-pointer ${
-                        theme === 'light'
-                          ? 'bg-white hover:bg-stone-100 text-stone-700 border-stone-300'
-                          : 'bg-stone-900 hover:bg-stone-800 text-amber-300 border-stone-700'
-                      }`}
-                      title={isFr ? 'Ouvrir dans l’éditeur de table pour modifier la sélection' : 'Open in Table Editor to edit selected records'}
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      <span className="hidden lg:inline">{isFr ? 'Éditer' : 'Edit'}</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -2172,25 +1949,99 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               </div>
             )}
 
-            {/* Advanced Multi-Rule Query Builder Panel */}
-            {activeBottomTab === 'attributes' && showQueryBuilder && (
-              <div className={`px-4 py-2.5 border-b space-y-2 text-xs font-mono ${
-                theme === 'light' ? 'bg-[#E9F0E6] border-[#D4DFD3]' : 'bg-[#121C1A] border-stone-800'
+            {activeBottomTab === 'query' && (
+              <section className={`flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-4 ${
+                theme === 'light' ? 'bg-[#F7FAF5]' : 'bg-[#101917]'
               }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center space-x-2">
-                    <span className="font-bold text-amber-500 uppercase text-[10px]">
-                      {isFr ? 'Moteur de Requêtes & Filtres :' : 'Query & Filter Engine:'}
-                    </span>
-                    <select
-                      value={queryConfig.ruleLogic}
-                      onChange={(e) => setQueryConfig(prev => ({ ...prev, ruleLogic: e.target.value as 'AND' | 'OR' }))}
-                      className="rounded px-2 py-0.5 text-[11px] bg-stone-900 border border-stone-700 text-amber-300"
-                    >
-                      <option value="AND">{isFr ? 'Toutes les règles (ET / AND)' : 'Match ALL rules (AND)'}</option>
-                      <option value="OR">{isFr ? 'Au moins une règle (OU / OR)' : 'Match ANY rule (OR)'}</option>
-                    </select>
-                    <label className="flex items-center space-x-1 text-[11px] cursor-pointer">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-amber-500">
+                      {isFr ? 'Moteur de requêtes' : 'Query Engine'}
+                    </h2>
+                    <p className={`mt-1 text-xs ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>
+                      {isFr
+                        ? 'Filtrez les enregistrements sans modifier les données.'
+                        : 'Filter and inspect records without modifying source data.'}
+                    </p>
+                  </div>
+                  <div className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                    theme === 'light' ? 'bg-white text-stone-700 border border-stone-200' : 'bg-stone-900 text-stone-300 border border-stone-700'
+                  }`}>
+                    {isFr ? 'Résultats' : 'Results'}: <span className="text-amber-500">{queriedRowIndices.length}</span>
+                    <span className="mx-1 text-stone-500">/</span>{features.length}
+                  </div>
+                </div>
+
+                {!dataset && (
+                  <div className={`rounded-lg border border-dashed p-4 text-sm ${
+                    theme === 'light' ? 'border-stone-300 text-stone-600' : 'border-stone-700 text-stone-400'
+                  }`}>
+                    {isFr
+                      ? 'Chargez une couche dans l’espace de travail pour commencer à interroger ses enregistrements.'
+                      : 'Load a layer in the workspace to start querying its records.'}
+                  </div>
+                )}
+
+                <div className={`rounded-xl border p-3 sm:p-4 space-y-3 ${
+                  theme === 'light' ? 'border-[#D4DFD3] bg-white' : 'border-stone-800 bg-[#0D1413]'
+                }`}>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                    {isFr ? 'Recherche globale' : 'Global search'}
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.65fr)] gap-3">
+                    <label className="min-w-0 space-y-1">
+                      <span className="text-xs text-stone-500">{isFr ? 'Texte recherché' : 'Search text'}</span>
+                      <div className="relative">
+                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
+                        <input
+                          type="search"
+                          value={queryConfig.globalSearch}
+                          onChange={(e) => {
+                            setQueryConfig(prev => ({ ...prev, globalSearch: e.target.value }));
+                            setTablePage(0);
+                          }}
+                          placeholder={isFr ? 'Rechercher dans les enregistrements...' : 'Search records...'}
+                          className={`w-full rounded-lg border py-2 pl-9 pr-3 text-sm focus:outline-none focus:border-amber-500 ${
+                            theme === 'light'
+                              ? 'bg-[#F8FAF7] border-[#C2D2C2] text-stone-900 placeholder-stone-400'
+                              : 'bg-[#111A18] border-stone-700 text-stone-100 placeholder-stone-500'
+                          }`}
+                        />
+                      </div>
+                    </label>
+                    <label className="min-w-0 space-y-1">
+                      <span className="text-xs text-stone-500">{isFr ? 'Colonne de recherche' : 'Search column'}</span>
+                      <select
+                        value={queryConfig.searchColumn}
+                        onChange={(e) => {
+                          setQueryConfig(prev => ({ ...prev, searchColumn: e.target.value }));
+                          setTablePage(0);
+                        }}
+                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:border-amber-500 ${
+                          theme === 'light'
+                            ? 'bg-[#F8FAF7] border-[#C2D2C2] text-stone-800'
+                            : 'bg-[#111A18] border-stone-700 text-stone-200'
+                        }`}
+                      >
+                        <option value="__all__">{isFr ? 'Toutes les colonnes' : 'All columns'}</option>
+                        {dataset?.fields.map(f => <option key={f.name} value={f.name}>{f.name}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={queryConfig.fuzzySearch}
+                        onChange={(e) => {
+                          setQueryConfig(prev => ({ ...prev, fuzzySearch: e.target.checked }));
+                          setTablePage(0);
+                        }}
+                        className="accent-amber-500"
+                      />
+                      <span>{isFr ? 'Recherche floue (tolère les fautes)' : 'Fuzzy search (tolerates typos)'}</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
                       <input
                         type="checkbox"
                         checked={queryConfig.caseSensitive}
@@ -2200,8 +2051,8 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                       <span>{isFr ? 'Sensible à la casse' : 'Case sensitive'}</span>
                     </label>
                     {queryConfig.fuzzySearch && (
-                      <label className="flex items-center space-x-1.5 text-[11px]">
-                        <span>{isFr ? 'Seuil flou:' : 'Fuzzy threshold:'}</span>
+                      <label className="flex items-center gap-2 text-xs">
+                        <span>{isFr ? 'Seuil :' : 'Threshold:'}</span>
                         <input
                           type="range"
                           min="0.6"
@@ -2209,102 +2060,143 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                           step="0.05"
                           value={queryConfig.fuzzyThreshold}
                           onChange={(e) => setQueryConfig(prev => ({ ...prev, fuzzyThreshold: Number(e.target.value) }))}
-                          className="w-20 accent-amber-500"
+                          className="w-24 accent-amber-500"
                         />
-                        <span className="text-amber-400">{Math.round(queryConfig.fuzzyThreshold * 100)}%</span>
+                        <span className="text-amber-500">{Math.round(queryConfig.fuzzyThreshold * 100)}%</span>
                       </label>
-                    )}
-                  </div>
-                  <div className="flex items-center space-x-2">
-                    <button
-                      type="button"
-                      onClick={addFilterRule}
-                      className="flex items-center space-x-1 px-2 py-0.5 rounded bg-amber-600 text-stone-950 font-bold text-[11px] cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>{isFr ? 'Ajouter critère' : 'Add Rule'}</span>
-                    </button>
-                    {queryConfig.rules.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setQueryConfig(prev => ({ ...prev, rules: [] }))}
-                        className="px-2 py-0.5 rounded border border-stone-700 text-stone-400 hover:text-stone-200 text-[11px] cursor-pointer"
-                      >
-                        {isFr ? 'Réinitialiser' : 'Clear Rules'}
-                      </button>
                     )}
                   </div>
                 </div>
 
-                {queryConfig.rules.length === 0 ? (
-                  <div className="text-[11px] text-stone-500">
-                    {isFr
-                      ? 'Aucun filtre avancé actif. Cliquez sur "Ajouter critère" pour filtrer par colonne, opérateur (=, ≠, >, <, flou, regex, vide...).'
-                      : 'No advanced filter rules yet. Click "Add Rule" to filter by column, operator (=, ≠, >, <, fuzzy, regex, empty...).'}
+                <div className={`rounded-xl border p-3 sm:p-4 space-y-3 ${
+                  theme === 'light' ? 'border-[#D4DFD3] bg-white' : 'border-stone-800 bg-[#0D1413]'
+                }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                        {isFr ? 'Critères avancés' : 'Advanced criteria'}
+                      </h3>
+                      <p className="mt-1 text-xs text-stone-500">
+                        {isFr ? 'Combinez des règles sur une ou plusieurs colonnes.' : 'Combine rules across one or more columns.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={isFr ? 'Logique entre les règles' : 'Rule matching logic'}
+                        value={queryConfig.ruleLogic}
+                        onChange={(e) => setQueryConfig(prev => ({ ...prev, ruleLogic: e.target.value as 'AND' | 'OR' }))}
+                        className={`rounded-lg border px-3 py-2 text-xs ${
+                          theme === 'light' ? 'bg-[#F8FAF7] border-[#C2D2C2] text-stone-800' : 'bg-[#111A18] border-stone-700 text-stone-200'
+                        }`}
+                      >
+                        <option value="AND">{isFr ? 'Toutes les règles (ET)' : 'Match all (AND)'}</option>
+                        <option value="OR">{isFr ? 'Une règle ou plus (OU)' : 'Match any (OR)'}</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={addFilterRule}
+                        className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-stone-950 hover:bg-amber-500"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{isFr ? 'Ajouter une règle' : 'Add rule'}</span>
+                      </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQueryConfig(createDefaultTableQueryConfig());
+                              setTablePage(0);
+                              setShowSelectedOnly(false);
+                            }}
+                            className="rounded-lg border border-stone-600 px-3 py-2 text-xs text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
+                          >
+                            {isFr ? 'Effacer la requête' : 'Clear query'}
+                          </button>
+                    </div>
                   </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-28 overflow-y-auto">
-                    {queryConfig.rules.map(rule => (
-                      <div key={rule.id} className="flex flex-wrap items-center gap-1.5">
-                        <select
-                          value={rule.field}
-                          onChange={(e) => updateFilterRule(rule.id, { field: e.target.value })}
-                          className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-200"
-                        >
-                          <option value="__any__">{isFr ? 'N’importe quelle colonne' : 'Any Column'}</option>
-                          {dataset?.fields.map(f => (
-                            <option key={f.name} value={f.name}>{f.name} ({f.type})</option>
-                          ))}
-                        </select>
 
-                        <select
-                          value={rule.operator}
-                          onChange={(e) => updateFilterRule(rule.id, { operator: e.target.value as FilterOperator })}
-                          className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-amber-300"
-                        >
-                          <option value="contains">{isFr ? 'Contient' : 'Contains'}</option>
-                          <option value="not_contains">{isFr ? 'Ne contient pas' : 'Does not contain'}</option>
-                          <option value="equals">{isFr ? 'Égal à (=)' : 'Equals (=)'}</option>
-                          <option value="not_equals">{isFr ? 'Différent de (≠)' : 'Not equal (≠)'}</option>
-                          <option value="starts_with">{isFr ? 'Commence par' : 'Starts with'}</option>
-                          <option value="ends_with">{isFr ? 'Se termine par' : 'Ends with'}</option>
-                          <option value="fuzzy">{isFr ? 'Correspondance floue (~)' : 'Fuzzy match (~)'}</option>
-                          <option value="gt">{isFr ? 'Supérieur à (>)' : 'Greater than (>)'}</option>
-                          <option value="gte">{isFr ? 'Supérieur ou égal (≥)' : 'Greater or equal (≥)'}</option>
-                          <option value="lt">{isFr ? 'Inférieur à (<)' : 'Less than (<)'}</option>
-                          <option value="lte">{isFr ? 'Inférieur ou égal (≤)' : 'Less or equal (≤)'}</option>
-                          <option value="regex">{isFr ? 'Expression régulière (Regex)' : 'Regular Expression (Regex)'}</option>
-                          <option value="is_empty">{isFr ? 'Est vide / NULL' : 'Is Empty / NULL'}</option>
-                          <option value="is_not_empty">{isFr ? 'N’est pas vide' : 'Is Not Empty'}</option>
-                        </select>
-
-                        {rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty' && (
-                          <input
-                            type="text"
-                            value={rule.value}
-                            onChange={(e) => updateFilterRule(rule.id, { value: e.target.value })}
-                            placeholder={isFr ? 'Valeur à chercher...' : 'Value to match...'}
-                            className="rounded px-2 py-1 text-[11px] bg-stone-900 border border-stone-700 text-stone-100 flex-1 min-w-[140px]"
-                          />
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => removeFilterRule(rule.id)}
-                          className="p-1 rounded hover:bg-rose-950/50 text-stone-400 hover:text-rose-400 cursor-pointer"
-                          title={isFr ? 'Supprimer ce critère' : 'Remove rule'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  {queryConfig.rules.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-stone-700/50 p-3 text-xs text-stone-500">
+                      {isFr
+                        ? 'Aucune règle. Ajoutez un critère pour filtrer par colonne, opérateur ou valeur.'
+                        : 'No rules yet. Add a criterion to filter by column, operator, or value.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {queryConfig.rules.map((rule, index) => (
+                        <div key={rule.id} className={`grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto] gap-2 rounded-lg border p-2 ${
+                          theme === 'light' ? 'border-stone-200 bg-[#F8FAF7]' : 'border-stone-800 bg-[#111A18]'
+                        }`}>
+                          <label className="min-w-0 space-y-1">
+                            <span className="text-[10px] uppercase tracking-wide text-stone-500">{isFr ? 'Colonne' : 'Field'} {index + 1}</span>
+                            <select
+                              value={rule.field}
+                              onChange={(e) => updateFilterRule(rule.id, { field: e.target.value })}
+                              className={`w-full min-w-0 rounded-md border px-2 py-2 text-xs ${
+                                theme === 'light' ? 'bg-white border-stone-300 text-stone-800' : 'bg-[#0D1413] border-stone-700 text-stone-200'
+                              }`}
+                            >
+                              <option value="__any__">{isFr ? 'N’importe quelle colonne' : 'Any column'}</option>
+                              {dataset?.fields.map(f => <option key={f.name} value={f.name}>{f.name} ({f.type})</option>)}
+                            </select>
+                          </label>
+                          <label className="min-w-0 space-y-1">
+                            <span className="text-[10px] uppercase tracking-wide text-stone-500">{isFr ? 'Opérateur' : 'Operator'}</span>
+                            <select
+                              value={rule.operator}
+                              onChange={(e) => updateFilterRule(rule.id, { operator: e.target.value as FilterOperator })}
+                              className={`w-full min-w-0 rounded-md border px-2 py-2 text-xs ${
+                                theme === 'light' ? 'bg-white border-stone-300 text-stone-800' : 'bg-[#0D1413] border-stone-700 text-stone-200'
+                              }`}
+                            >
+                              <option value="contains">{isFr ? 'Contient' : 'Contains'}</option>
+                              <option value="not_contains">{isFr ? 'Ne contient pas' : 'Does not contain'}</option>
+                              <option value="equals">{isFr ? 'Égal à (=)' : 'Equals (=)'}</option>
+                              <option value="not_equals">{isFr ? 'Différent de (≠)' : 'Not equal (≠)'}</option>
+                              <option value="starts_with">{isFr ? 'Commence par' : 'Starts with'}</option>
+                              <option value="ends_with">{isFr ? 'Se termine par' : 'Ends with'}</option>
+                              <option value="fuzzy">{isFr ? 'Correspondance floue (~)' : 'Fuzzy match (~)'}</option>
+                              <option value="gt">{isFr ? 'Supérieur à (>)' : 'Greater than (>)'}</option>
+                              <option value="gte">{isFr ? 'Supérieur ou égal (≥)' : 'Greater or equal (≥)'}</option>
+                              <option value="lt">{isFr ? 'Inférieur à (<)' : 'Less than (<)'}</option>
+                              <option value="lte">{isFr ? 'Inférieur ou égal (≤)' : 'Less or equal (≤)'}</option>
+                              <option value="regex">{isFr ? 'Expression régulière' : 'Regular expression'}</option>
+                              <option value="is_empty">{isFr ? 'Est vide / NULL' : 'Is empty / NULL'}</option>
+                              <option value="is_not_empty">{isFr ? 'N’est pas vide' : 'Is not empty'}</option>
+                            </select>
+                          </label>
+                          {rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty' ? (
+                            <label className="min-w-0 space-y-1">
+                              <span className="text-[10px] uppercase tracking-wide text-stone-500">{isFr ? 'Valeur' : 'Value'}</span>
+                              <input
+                                type="text"
+                                value={rule.value}
+                                onChange={(e) => updateFilterRule(rule.id, { value: e.target.value })}
+                                placeholder={isFr ? 'Valeur à rechercher...' : 'Value to match...'}
+                                className={`w-full min-w-0 rounded-md border px-2 py-2 text-xs ${
+                                  theme === 'light' ? 'bg-white border-stone-300 text-stone-800' : 'bg-[#0D1413] border-stone-700 text-stone-100'
+                                }`}
+                              />
+                            </label>
+                          ) : <div className="hidden sm:block" />}
+                          <button
+                            type="button"
+                            onClick={() => removeFilterRule(rule.id)}
+                            className="self-end justify-self-end rounded-md p-2 text-stone-500 hover:bg-rose-950/30 hover:text-rose-400"
+                            aria-label={isFr ? 'Supprimer cette règle' : 'Remove this rule'}
+                            title={isFr ? 'Supprimer cette règle' : 'Remove this rule'}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
             )}
 
             {/* Drawer Content */}
-            <div className="flex-1 overflow-auto">
+            <div className={`flex-1 min-h-0 overflow-auto ${activeBottomTab === 'query' ? 'hidden' : ''}`}>
               {activeBottomTab === 'attributes' && (
                 <div className="w-full overflow-x-auto">
                   {dataset?.fields && dataset.fields.length > 0 ? (

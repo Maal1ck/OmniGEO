@@ -24,7 +24,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({ meta, crsMode, isDryRun, w
   return (
     <footer
       role="contentinfo"
-      className="h-7 shrink-0 flex items-center gap-3 px-4 border-t border-[var(--og-line)] bg-[var(--og-surface)] text-[11px] font-mono text-[var(--og-fg-3)] select-none overflow-hidden whitespace-nowrap"
+      className="h-7 min-w-0 shrink-0 flex items-center gap-3 px-4 border-t border-[var(--og-line)] bg-[var(--og-surface)] text-[11px] font-mono text-[var(--og-fg-3)] select-none overflow-x-auto overflow-y-hidden whitespace-nowrap"
     >
       <span className="flex items-center gap-1.5 text-[var(--og-ok)]">
         <WifiOff className="w-3 h-3" />

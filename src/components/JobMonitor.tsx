@@ -38,8 +38,9 @@ interface JobMonitorProps {
   hasCertificate?: boolean;
   onDownloadConsolidated?: () => void;
   hasConsolidated?: boolean;
-  onDownloadGeoPackage?: () => void;
-  hasGeoPackage?: boolean;
+  onDownloadContainer?: () => void;
+  hasContainer?: boolean;
+  containerFormat?: 'geopackage' | 'filegdb';
   consolidationError?: string | null;
 }
 
@@ -55,8 +56,9 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
   hasCertificate,
   onDownloadConsolidated,
   hasConsolidated,
-  onDownloadGeoPackage,
-  hasGeoPackage,
+  onDownloadContainer,
+  hasContainer,
+  containerFormat = 'geopackage',
   consolidationError,
 }) => {
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
@@ -150,7 +152,7 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
             <div className="flex items-center space-x-2">
               <h1 className="text-base font-display font-bold text-[#F4F8F2] flex items-center space-x-2">
                 <Activity className="w-4 h-4 text-amber-400" />
-                <span>Batch Execution Monitor & Pipeline Telemetry</span>
+                <span>Batch Process Monitor</span>
               </h1>
               {isProcessing && (
                 <span className="flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-amber-950 border border-amber-700/60 text-amber-300 text-[10px] font-mono animate-pulse">
@@ -160,7 +162,7 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
               )}
             </div>
             <p className="text-xs text-stone-400 mt-1">
-              Real-time multi-threaded PROJ transformation stream, per-dataset stage logging, and SHA-256 audited delivery
+              Track job progress and download individual outputs or one combined GIS container.
             </p>
           </div>
 
@@ -183,7 +185,7 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
                     title="Process only the selected jobs"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Run Selected ({selectedJobIds.size})</span>
+                    <span>Run selected jobs ({selectedJobIds.size})</span>
                   </button>
                 )}
                 <button
@@ -192,7 +194,7 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
                   className="flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-display font-bold bg-gradient-to-r from-amber-600 via-amber-500 to-orange-500 hover:from-amber-500 hover:to-orange-400 text-stone-950 shadow-lg shadow-amber-950/40 disabled:opacity-40 disabled:cursor-not-allowed transition-all transform active:scale-95"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Run Batch Queue {jobs.length > 0 ? `(${jobs.length})` : ''}</span>
+                  <span>Run all jobs {jobs.length > 0 ? `(${jobs.length})` : ''}</span>
                 </button>
               </div>
             )}
@@ -209,26 +211,33 @@ export const JobMonitor: React.FC<JobMonitorProps> = ({
 
             {jobs.some(j => j.outputBlob) && (
               <>
-                {!hasGeoPackage && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-800 bg-stone-900/50 p-1.5">
+                  <span className="px-2 text-[10px] font-semibold uppercase tracking-wide text-stone-400">Completed outputs</span>
                   <button
                     onClick={handleDownloadAllZip}
-                    className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-stone-850 hover:bg-stone-800 text-amber-300 border border-stone-700 transition-all shadow-sm"
+                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-stone-850 hover:bg-stone-800 text-amber-300 border border-stone-700 transition-all"
+                    title="Download the individual per-dataset files and batch manifest in a ZIP archive"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Download ZIP Bundle</span>
+                    <span>Individual files (ZIP)</span>
                   </button>
-                )}
-
-                {hasGeoPackage && onDownloadGeoPackage && (
-                  <button
-                    onClick={onDownloadGeoPackage}
-                    className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-600/60 transition-all shadow-sm"
-                    title="Download the processed layers in one standalone GeoPackage"
-                  >
-                    <Database className="w-3.5 h-3.5" />
-                    <span>Download Single GeoPackage</span>
-                  </button>
-                )}
+                  {hasContainer && onDownloadContainer && (
+                    <button
+                      onClick={onDownloadContainer}
+                      className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-600/60 transition-all"
+                      title={containerFormat === 'geopackage'
+                        ? 'Download one GeoPackage containing a layer for each completed dataset'
+                        : 'Download one ZIP archive containing a File Geodatabase with a table/layer for each completed dataset'}
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>
+                        {containerFormat === 'geopackage'
+                          ? 'Combined GeoPackage (.gpkg)'
+                          : 'Combined File Geodatabase (.gdb.zip)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
 
                 {hasConsolidated && onDownloadConsolidated && (
                   <button

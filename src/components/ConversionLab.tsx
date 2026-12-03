@@ -72,9 +72,9 @@ export const ConversionLab: React.FC<ConversionLabProps> = ({
     },
     {
       id: 'filegdb',
-      name: 'Esri File Geodatabase (.gdb)',
+      name: 'Esri File Geodatabase archive',
       ext: '.gdb.zip',
-      desc: 'Portable Esri File Geodatabase v10 (.gdbtable/.gdbtablx) bundle ready for ArcGIS Pro, QGIS OpenFileGDB, & CAD.',
+      desc: 'One ZIP download containing a .gdb folder. Each conversion job writes its own archive unless a combined container is also enabled below.',
       accentColor: 'amber',
       borderColor: 'border-amber-500',
     },
@@ -507,11 +507,11 @@ export const ConversionLab: React.FC<ConversionLabProps> = ({
               </span>
               <h2 className="text-xs font-display font-bold text-stone-200 uppercase tracking-wider flex items-center space-x-2">
                 <Layers className="w-4 h-4 text-amber-400" />
-                <span>Multi-Layer GeoPackage Consolidator & GIS Handoff Bundler</span>
+                <span>Batch Delivery: Individual Files & Combined Container</span>
               </h2>
             </div>
             <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-700/50">
-              QGIS & ArcGIS Pro Ready
+              Optional combined export
             </span>
           </div>
 
@@ -519,59 +519,92 @@ export const ConversionLab: React.FC<ConversionLabProps> = ({
             <div className="p-4 rounded-xl bg-stone-900/80 border border-stone-800 space-y-3">
               <fieldset className="space-y-2">
                 <legend className="text-xs font-display font-bold text-[#F4F8F2] mb-2">
-                  Batch export mode
+                  Batch output
                 </legend>
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="radio"
                     name="batch-export-mode"
-                    checked={!consolidationSettings.consolidateToSingleGeoPackage}
-                    onChange={() => setConsolidationSettings(s => ({ ...s, consolidateToSingleGeoPackage: false }))}
+                    checked={!consolidationSettings.consolidateToSingleContainer}
+                    onChange={() => setConsolidationSettings(s => ({ ...s, consolidateToSingleContainer: false }))}
                     className="mt-0.5 accent-amber-500"
                   />
                   <span>
-                    <span className="text-xs font-semibold text-stone-200 block">Export each vector separately</span>
-                    <span className="text-[11px] text-stone-400">Creates one output file per processed dataset.</span>
+                    <span className="text-xs font-semibold text-stone-200 block">Individual outputs only</span>
+                    <span className="text-[11px] text-stone-400">Creates one file per processed dataset in the selected target format.</span>
                   </span>
                 </label>
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="radio"
                     name="batch-export-mode"
-                    checked={consolidationSettings.consolidateToSingleGeoPackage}
-                    onChange={() => setConsolidationSettings(s => ({ ...s, consolidateToSingleGeoPackage: true }))}
+                    checked={consolidationSettings.consolidateToSingleContainer}
+                    onChange={() => setConsolidationSettings(s => ({ ...s, consolidateToSingleContainer: true }))}
                     className="mt-0.5 accent-amber-500"
                   />
                   <span>
-                    <span className="text-xs font-semibold text-stone-200 block">Combine processed vectors into one GeoPackage</span>
-                    <span className="text-[11px] text-stone-400">Each dataset becomes a layer in one .gpkg. Download it directly from the Process Monitor.</span>
+                    <span className="text-xs font-semibold text-stone-200 block">Individual outputs + one combined container</span>
+                    <span className="text-[11px] text-stone-400">Keeps each dataset’s individual output and creates one additional multi-layer file. Choose GeoPackage or File Geodatabase below.</span>
                   </span>
                 </label>
               </fieldset>
 
-              {consolidationSettings.consolidateToSingleGeoPackage && (
+              {consolidationSettings.consolidateToSingleContainer && (
                 <div className="pl-6 space-y-2 pt-2 border-t border-stone-800 font-mono text-xs">
+                  <fieldset className="space-y-2">
+                    <legend className="text-[10px] text-stone-500 block mb-1">Combined container format</legend>
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="combined-container-format"
+                        checked={consolidationSettings.containerFormat === 'geopackage'}
+                        onChange={() => setConsolidationSettings(s => ({ ...s, containerFormat: 'geopackage' }))}
+                        className="mt-0.5 accent-amber-500"
+                      />
+                      <span>
+                        <span className="text-[11px] font-semibold text-stone-200 block">GeoPackage (.gpkg) — one database file</span>
+                        <span className="text-[10px] text-stone-400">Each completed dataset is stored as a separate layer.</span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="combined-container-format"
+                        checked={consolidationSettings.containerFormat === 'filegdb'}
+                        onChange={() => setConsolidationSettings(s => ({ ...s, containerFormat: 'filegdb' }))}
+                        className="mt-0.5 accent-amber-500"
+                      />
+                      <span>
+                        <span className="text-[11px] font-semibold text-stone-200 block">File Geodatabase (.gdb.zip) — one ZIP archive</span>
+                        <span className="text-[10px] text-stone-400">The archive contains one .gdb folder with a table/layer per dataset.</span>
+                      </span>
+                    </label>
+                  </fieldset>
                   <div>
-                    <span className="text-[10px] text-stone-500 block mb-1">Unified Container Filename:</span>
+                    <span className="text-[10px] text-stone-500 block mb-1">
+                      Combined download name: <span className="text-amber-300">{consolidationSettings.containerFormat === 'geopackage' ? '.gpkg' : '.gdb.zip'}</span>
+                    </span>
                     <input
                       type="text"
-                      value={consolidationSettings.packageFileName}
-                      onChange={(e) => setConsolidationSettings(s => ({ ...s, packageFileName: e.target.value }))}
+                      value={consolidationSettings.containerFileName}
+                      onChange={(e) => setConsolidationSettings(s => ({ ...s, containerFileName: e.target.value }))}
                       className="w-full bg-[#0D1413] border border-stone-700 rounded-lg px-2.5 py-1.5 text-xs text-amber-300 focus:outline-none"
                     />
                   </div>
 
-                  <label className="flex items-center space-x-2 cursor-pointer pt-1">
-                    <input
-                      type="checkbox"
-                      checked={consolidationSettings.generateQgisProject}
-                      onChange={(e) => setConsolidationSettings(s => ({ ...s, generateQgisProject: e.target.checked }))}
-                      className="rounded border-stone-700 bg-[#0D1413] text-amber-500 focus:ring-0"
-                    />
-                    <span className="text-[11px] font-sans text-stone-200">
-                      Generate QGIS 3.x Project File (.qgs) with automated symbology
-                    </span>
-                  </label>
+                  {consolidationSettings.containerFormat === 'geopackage' && (
+                    <label className="flex items-center space-x-2 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={consolidationSettings.generateQgisProject}
+                        onChange={(e) => setConsolidationSettings(s => ({ ...s, generateQgisProject: e.target.checked }))}
+                        className="rounded border-stone-700 bg-[#0D1413] text-amber-500 focus:ring-0"
+                      />
+                      <span className="text-[11px] font-sans text-stone-200">
+                        Include an optional QGIS project handoff (.zip)
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>

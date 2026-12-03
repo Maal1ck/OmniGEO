@@ -450,6 +450,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     setIsExportingSubset(true);
     try {
       const updated = buildUpdatedDataset();
+      onSaveDataset(updated);
       let targetIndices: number[];
       let suffix = 'all';
       if (exportScope === 'selected' && selectedRowIndices.size > 0) {
@@ -463,7 +464,8 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
         targetIndices = draftFeatures.map((_, idx) => idx);
         suffix = `all_${targetIndices.length}`;
       }
-      const subsetFeatures = targetIndices.map((idx) => draftFeatures[idx]).filter(Boolean);
+      const currentFeatures = updated.geojson.features;
+      const subsetFeatures = targetIndices.map((idx) => currentFeatures[idx]).filter(Boolean);
       await exportFeatureSubset(updated, subsetFeatures, exportFormat, suffix);
     } finally {
       setIsExportingSubset(false);
@@ -716,13 +718,18 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
               type="button"
               disabled={isExportingGdb}
               onClick={() => handleExportGdbZip(allDatasets.length > 1 ? 'all_gdb' : 'current')}
+              title={allDatasets.length > 1
+                ? (isFr ? 'Exporter toutes les couches de l’espace de travail en une archive .gdb.zip' : 'Export all workspace layers into one .gdb.zip archive')
+                : (isFr ? 'Exporter cette couche en archive .gdb.zip' : 'Export this layer as a .gdb.zip archive')}
               className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>
                 {isExportingGdb
                   ? (isFr ? 'Export .gdb...' : 'Packing...')
-                  : (isFr ? 'Exporter .gdb.zip' : 'Export .gdb.zip')}
+                  : allDatasets.length > 1
+                    ? (isFr ? 'Tout exporter (.gdb.zip)' : 'Export all layers (.gdb.zip)')
+                    : (isFr ? 'Exporter la couche (.gdb.zip)' : 'Export this layer (.gdb.zip)')}
               </span>
             </button>
 
@@ -734,6 +741,11 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+          <p className="text-[10px] leading-relaxed text-stone-500">
+            {isFr
+              ? 'GeoPackage (.gpkg) conserve les géométries dans un fichier. File Geodatabase est téléchargée comme archive ZIP (.gdb.zip). CSV et Excel exportent uniquement les attributs.'
+              : 'GeoPackage (.gpkg) keeps feature geometry in one database file. File Geodatabase downloads as a ZIP archive (.gdb.zip). CSV and Excel contain attributes only.'}
+          </p>
         </div>
 
         {/* Saved notice */}
@@ -997,7 +1009,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                     className="flex items-center space-x-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] disabled:opacity-40 cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
-                    <span>{isExportingSubset ? '...' : (isFr ? 'Exporter' : 'Export')}</span>
+                    <span>{isExportingSubset ? '...' : (isFr ? 'Enregistrer et exporter' : 'Save & Export')}</span>
                   </button>
                 </div>
               </div>
@@ -1104,6 +1116,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                             <option value="contains">{isFr ? 'Contient' : 'Contains'}</option>
                             <option value="not_contains">{isFr ? 'Ne contient pas' : 'Does not contain'}</option>
                             <option value="equals">{isFr ? 'Égal à (=)' : 'Equals (=)'}</option>
+                            <option value="exact_equals">{isFr ? 'Correspond exactement à' : 'Exact match'}</option>
                             <option value="not_equals">{isFr ? 'Différent de (≠)' : 'Not equal (≠)'}</option>
                             <option value="starts_with">{isFr ? 'Commence par' : 'Starts with'}</option>
                             <option value="ends_with">{isFr ? 'Se termine par' : 'Ends with'}</option>
