@@ -1,9 +1,54 @@
+import { getCRSByCode } from './crsDefinitions';
+import { getWKTForCRS } from './shapefileBundle';
+
 export type GeoPackageColumnType = 'TEXT' | 'REAL' | 'INTEGER';
 
 export interface GeoPackagePropertyColumn {
   sourceName: string;
   name: string;
   type: GeoPackageColumnType | null;
+}
+
+export interface GeoPackageSpatialReference {
+  srsId: number;
+  code: string;
+  name: string;
+  wkt: string;
+  description: string;
+}
+
+export function normalizeGeoPackageCrsCode(code: string): string {
+  const trimmed = code.trim();
+  return /^\d+$/.test(trimmed) ? `EPSG:${trimmed}` : trimmed.toUpperCase();
+}
+
+export function getGeoPackageSpatialReferences(crsCodes: string[]): GeoPackageSpatialReference[] {
+  const codes = new Set(['EPSG:4326', ...crsCodes.map(normalizeGeoPackageCrsCode)]);
+  const references = new Map<number, GeoPackageSpatialReference>();
+
+  for (const code of codes) {
+    const srsIdMatch = /^EPSG:(\d+)$/i.exec(code);
+    if (!srsIdMatch) {
+      throw new Error(`GeoPackage export requires an EPSG CRS code; received "${code}".`);
+    }
+
+    const srsId = Number(srsIdMatch[1]);
+    const crs = getCRSByCode(code);
+    if (!crs) {
+      throw new Error(`GeoPackage export cannot resolve CRS "${code}".`);
+    }
+    if (!references.has(srsId)) {
+      references.set(srsId, {
+        srsId,
+        code,
+        name: crs.name,
+        wkt: getWKTForCRS(code),
+        description: crs.area || 'Global',
+      });
+    }
+  }
+
+  return Array.from(references.values());
 }
 
 const geometryTypeCodes: Record<string, number> = {

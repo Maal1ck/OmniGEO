@@ -928,7 +928,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                 {/* Data Types Checkboxes */}
                 <div className="py-2.5 space-y-1.5 max-h-60 overflow-y-auto">
                   {[
-                    { key: 'filegdb' as const, label: 'File Geodatabase (.gdb / .gdb.zip)', desc: 'Esri OpenFileGDB folders, tables & relations' },
+                    { key: 'filegdb' as const, label: 'File Geodatabase (.gdb / .gdb.zip)', desc: 'GDAL-compatible export; extract the .gdb.zip before opening in ArcGIS Pro' },
                     { key: 'geopackage' as const, label: 'GeoPackage (.gpkg)', desc: 'OGC Vector SQLite Database' },
                     { key: 'shapefile' as const, label: 'ESRI Shapefile (.shp / .zip)', desc: 'Bundled .shp, .shx, .dbf, .prj' },
                     { key: 'cad' as const, label: 'AutoCAD CAD (.dwg / .dxf)', desc: 'Engineering & surveying drawings' },

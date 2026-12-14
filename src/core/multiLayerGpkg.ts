@@ -1,14 +1,14 @@
 import { Database } from 'sql.js';
 import JSZip from 'jszip';
 import { SpatialDataset } from '../types/gis';
-import { getCRSByCode } from './crsDefinitions';
-import { getWKTForCRS } from './shapefileBundle';
 import { getSqlJs } from './sqlJs';
 import {
   encodeGeoPackageGeometry,
   getGeoPackageBounds,
   getGeoPackageGeometryTypeName,
   getGeoPackagePropertyColumns,
+  normalizeGeoPackageCrsCode,
+  getGeoPackageSpatialReferences,
   getUniqueGeoPackageLayerNames,
   quoteSqliteIdentifier,
   toGeoPackageValue,
@@ -18,16 +18,17 @@ import {
  * Consolidates multiple datasets into a single multi-layer OGC GeoPackage
  */
 export async function createMultiLayerGeoPackage(
-  layers: { name: string; geojson: any }[],
+  layers: { name: string; geojson: any; crsCode?: string }[],
   crsCode: string
 ): Promise<Blob> {
   const SQL = await getSqlJs();
   const db: Database = new SQL.Database();
 
-  const srsIdMatch = crsCode.match(/\d+/);
-  const srsId = srsIdMatch ? parseInt(srsIdMatch[0], 10) : 4326;
-  const crsInfo = getCRSByCode(crsCode);
-  const wkt = getWKTForCRS(crsCode);
+  const spatialReferences = getGeoPackageSpatialReferences([
+    crsCode,
+    ...layers.map(layer => layer.crsCode || crsCode),
+  ]);
+  const srsIdByCrs = new Map(spatialReferences.map(reference => [reference.code, reference.srsId]));
 
   db.run(`PRAGMA application_id = 0x47504B47;`);
   db.run(`PRAGMA user_version = 10200;`);
@@ -44,11 +45,16 @@ export async function createMultiLayerGeoPackage(
   `);
 
   db.run(`
-    INSERT INTO gpkg_spatial_ref_sys VALUES 
+    INSERT INTO gpkg_spatial_ref_sys VALUES
     ('Undefined Cartesian', -1, 'NONE', -1, 'undefined', 'undefined cartesian coordinate reference system'),
-    ('Undefined Geographic', 0, 'NONE', 0, 'undefined', 'undefined geographic coordinate reference system'),
-    (?, ?, 'EPSG', ?, ?, ?);
-  `, [crsInfo?.name || crsCode, srsId, srsId, wkt, crsInfo?.area || 'Global']);
+    ('Undefined Geographic', 0, 'NONE', 0, 'undefined', 'undefined geographic coordinate reference system');
+  `);
+  for (const reference of spatialReferences) {
+    db.run(
+      'INSERT INTO gpkg_spatial_ref_sys VALUES (?, ?, \'EPSG\', ?, ?, ?);',
+      [reference.name, reference.srsId, reference.srsId, reference.wkt, reference.description]
+    );
+  }
 
   db.run(`
     CREATE TABLE gpkg_contents (
@@ -84,6 +90,11 @@ export async function createMultiLayerGeoPackage(
   const sanitizedLayerNames = getUniqueGeoPackageLayerNames(layers.map(layer => layer.name));
   for (const [layerIndex, layer] of layers.entries()) {
     const sanitizedLayer = sanitizedLayerNames[layerIndex];
+    const layerCrsCode = layer.crsCode || crsCode;
+    const layerSrsId = srsIdByCrs.get(normalizeGeoPackageCrsCode(layerCrsCode));
+    if (layerSrsId === undefined) {
+      throw new Error(`GeoPackage export has no spatial reference metadata for "${layerCrsCode}".`);
+    }
     const features = layer.geojson?.features || (layer.geojson?.type === 'Feature' ? [layer.geojson] : []);
     const geomType = getGeoPackageGeometryTypeName(features);
     const bounds = getGeoPackageBounds(features);
@@ -109,13 +120,13 @@ export async function createMultiLayerGeoPackage(
       sanitizedLayer,
       `Consolidated OmniGeo layer: ${sanitizedLayer}`,
       ...(bounds || [null, null, null, null]),
-      srsId,
+      layerSrsId,
     ]);
 
     db.run(`
       INSERT INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, srs_id, z, m)
       VALUES (?, 'geom', ?, ?, 0, 0);
-    `, [sanitizedLayer, geomType, srsId]);
+    `, [sanitizedLayer, geomType, layerSrsId]);
 
     const insertCols = [
       quoteSqliteIdentifier('geom'),
@@ -127,7 +138,7 @@ export async function createMultiLayerGeoPackage(
 
     try {
       for (const feature of features) {
-        const geomBlob = encodeGeoPackageGeometry(feature?.geometry, srsId);
+        const geomBlob = encodeGeoPackageGeometry(feature?.geometry, layerSrsId);
         const values: (string | number | Uint8Array | null)[] = [geomBlob];
         const properties = feature?.properties || {};
         for (const column of columns) {

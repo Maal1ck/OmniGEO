@@ -472,15 +472,9 @@ export function detectCRSFromPRJRobust(prjContent: string): CRSInfo | null {
         const found = getCRSByCode(`EPSG:${projAuth.code}`);
         if (found) return found;
       }
-      // If no depth 1 authority, check the last authority if it's not the GEOGCS one
-      const lastAuth = authorities[authorities.length - 1];
-      if (lastAuth && lastAuth.code !== '4326' && lastAuth.code !== '4269') {
-        if (lastAuth.code === '104261' || (lastAuth.code === '102192' && upper.includes('DEGREE'))) {
-          return getCRSByCode('EPSG:4261');
-        }
-        const found = getCRSByCode(`EPSG:${lastAuth.code}`);
-        if (found) return found;
-      }
+      // An authority nested in a projected CRS's GEOGCS identifies its datum,
+      // not the projected coordinate system. Let projection names/parameters
+      // resolve WKT that has no authority on the outer PROJCS block.
     } else {
       // Geographic: check depth 1 or first authority
       const geoAuth = authorities.find(a => a.blockType === 'GEOGCS' || a.depth === 1) || authorities[0];
@@ -549,6 +543,14 @@ export function detectCRSFromCoordinates(
 
   // If explicit verified CRS was already detected (e.g. from PRJ or GPKG header)
   if (explicitCrs) {
+    if (explicitCrs.isGeographic && !isWithinGeographic) {
+      return {
+        detectedCRS: null,
+        crsStatus: 'missing',
+        confidenceReason: `CRS ${explicitCrs.code} is geographic, but the coordinates exceed valid longitude/latitude ranges. Verify the source CRS before reprojection.`,
+      };
+    }
+
     // Moroccan projection vs geographic degrees cross-check:
     // If explicit CRS is metric Moroccan Lambert (EPSG:26192 Sud Maroc, 26191 Nord Maroc, or 102192)
     // BUT the coordinates are within geographic degree range:

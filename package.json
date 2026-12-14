@@ -21,9 +21,10 @@
     "license-manager": "electron electron/license-manager",
     "dist:license-manager:win": "electron-builder --projectDir electron/license-manager --win --config ../../electron-builder-license-manager.json",
     "test:license-manager": "node --test tests/license-issuer.test.cjs",
+    "filegdb:build": "python scripts/build_filegdb_exporter.py",
     "electron:start": "npm run generate:crs && npx vite build --base=./ && npx electron .",
-    "dist:win": "npm run generate:crs && npx vite build --base=./ && npx electron-builder --win",
-    "dist:mac": "npm run generate:crs && npx vite build --base=./ && npx electron-builder --mac"
+    "dist:win": "npm run filegdb:build && npm run generate:crs && npx vite build --base=./ && npx electron-builder --win",
+    "dist:mac": "npm run filegdb:build && npm run generate:crs && npx vite build --base=./ && npx electron-builder --mac"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -68,6 +69,12 @@
       "!.license-secrets",
       "!scripts",
       "!*.omnigeo-lic"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/filegdb-exporter",
+        "to": "filegdb-exporter"
+      }
     ],
     "win": {
       "target": [

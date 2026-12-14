@@ -1,11 +1,63 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const {spawn} = require('node:child_process');
 const {fileURLToPath} = require('node:url');
 const {app, BrowserWindow, dialog, ipcMain, safeStorage, shell} = require('electron');
 const {createLicenseManager} = require('./licenseManager.cjs');
 
 const appName = 'OmniGeo by Maodo — Geospatial Batch Processing Workbench';
 let licenseManager = null;
+
+function getFileGdbExporterPath() {
+  const platformFolder = process.platform;
+  const executableName = process.platform === 'win32' ? 'FileGdbExporter.exe' : 'FileGdbExporter';
+  const resourcesRoot = app.isPackaged
+    ? process.resourcesPath
+    : path.join(app.getAppPath(), 'resources');
+  return path.join(resourcesRoot, 'filegdb-exporter', platformFolder, executableName);
+}
+
+async function exportFileGdb(request) {
+  if (!request || !Array.isArray(request.datasets) || request.datasets.length === 0) {
+    throw new Error('File Geodatabase export requires at least one dataset.');
+  }
+
+  const executablePath = getFileGdbExporterPath();
+  if (!fs.existsSync(executablePath)) {
+    throw new Error(`The bundled GDAL File Geodatabase exporter is missing for ${process.platform}. Rebuild the desktop app with the FileGDB runtime.`);
+  }
+
+  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'omnigeo-filegdb-'));
+  const inputPath = path.join(tempDir, 'request.json');
+  const outputPath = path.join(tempDir, 'output.zip');
+
+  try {
+    await fs.promises.writeFile(inputPath, JSON.stringify(request), 'utf8');
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(executablePath, ['--input', inputPath, '--output', outputPath], {
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', chunk => {
+        stderr = `${stderr}${chunk}`.slice(-12000);
+      });
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({code, signal, stderr}));
+    });
+
+    if (result.code !== 0) {
+      const reason = result.stderr.trim() || `Exporter exited with signal ${result.signal || 'unknown'}.`;
+      throw new Error(`GDAL File Geodatabase export failed: ${reason}`);
+    }
+
+    return new Uint8Array(await fs.promises.readFile(outputPath));
+  } finally {
+    await fs.promises.rm(tempDir, {recursive: true, force: true});
+  }
+}
 
 function openExternalUrl(value) {
   const url = new URL(value);
@@ -16,7 +68,7 @@ function openExternalUrl(value) {
   }
 }
 
-function registerLicenseIpcHandlers() {
+function registerIpcHandlers() {
   licenseManager = createLicenseManager({
     userDataPath: app.getPath('userData'),
     safeStorage,
@@ -65,6 +117,8 @@ function registerLicenseIpcHandlers() {
       };
     }
   });
+
+  ipcMain.handle('filegdb:export', (_event, request) => exportFileGdb(request));
 }
 
 async function createWindow() {
@@ -125,7 +179,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(() => {
-  registerLicenseIpcHandlers();
+  registerIpcHandlers();
   void createWindow();
 
   app.on('activate', () => {

@@ -403,11 +403,17 @@ export default function App() {
       try {
         const layers = updatedJobs
           .filter(j => j.outputBlob && j.outputGeojson)
-          .map(j => ({
-            job: j,
-            name: j.layerName,
-            geojson: j.outputGeojson,
-          }));
+          .map(j => {
+            const source = datasets.find(dataset => dataset.id === j.datasetId);
+            return {
+              job: j,
+              name: j.layerName,
+              geojson: j.outputGeojson,
+              crsCode: j.crsMode === 'preserve'
+                ? source?.detectedCRS?.code || settings.targetCRS
+                : j.targetCRS,
+            };
+          });
 
         if (layers.length > 0) {
           if (consolidationSettings.containerFormat === 'geopackage') {

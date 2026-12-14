@@ -425,7 +425,7 @@ export async function parseShapefileZipOrBuffers(
     const bounds = computeGeoJSONBounds(geojson);
     const coordResult = detectCRSFromCoordinates(bounds, prjCRS);
     const detectedCRS = coordResult.detectedCRS;
-    const crsStatus = prjCRS ? 'verified' : coordResult.crsStatus;
+    const crsStatus = prjCRS && detectedCRS ? 'verified' : coordResult.crsStatus;
     const geometryType = detectGeometryType(geojson);
     const fields = extractSchemaFields(geojson);
     const validationIssues = validateDatasetGeometries(geojson, detectedCRS?.code);

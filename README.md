@@ -12,6 +12,7 @@ OmniGeo provides a clean, modern, local-first processing workbench for GIS analy
 
 ### Supported Vector Formats
 - **OGC GeoPackage (`.gpkg`)**: Standard SQLite spatial database with `gpkg_spatial_ref_sys`, `gpkg_contents`, and `gpkg_geometry_columns`.
+- **Esri File Geodatabase (`.gdb.zip`)**: Written with the bundled GDAL OpenFileGDB driver; extract the archive to its `.gdb` folder before opening it in ArcGIS Pro.
 - **ESRI Shapefile (`.zip`)**: Automated sidecar bundling (`.shp`, `.shx`, `.dbf`, `.prj`, `.cpg`) with ESRI WKT projection definitions.
 - **RFC 7946 GeoJSON (`.geojson`, `.json`)**: High-fidelity Web GIS standard.
 - **Keyhole Markup Language (`.kml`, `.kmz`)**: Google Earth Placemarks, Polygons, and LineStrings with ExtendedData attributes.
@@ -74,18 +75,23 @@ not require opening a browser or connecting to a local web server.
 ### 3.1 Build and run the desktop app
 \`\`\`powershell
 npm install
-npm run desktop:dev
+python -m pip install ".[filegdb-exporter]"
+npm run filegdb:build
+npm run electron:start
 \`\`\`
 
 ### 3.2 Create the Windows installer
 
-Create a distributable Windows x64 setup installer:
+Install the Python GIS dependencies and PyInstaller once, then create the
+distributable Windows x64 setup installer. The build bundles the native GDAL
+OpenFileGDB exporter with the app:
 
 \`\`\`powershell
-npm run desktop:dist
+python -m pip install ".[filegdb-exporter]"
+npm run dist:win
 \`\`\`
 
-The installer is written to \`release/OmniGeo-Setup-1.0.0-x64.exe\`.
+The installer is written to the \`release\` directory.
 
 ---
 

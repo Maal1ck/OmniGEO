@@ -1,12 +1,12 @@
 import { Database } from 'sql.js';
-import { getCRSByCode } from './crsDefinitions';
-import { getWKTForCRS } from './shapefileBundle';
 import { getSqlJs } from './sqlJs';
 import {
   encodeGeoPackageGeometry,
   getGeoPackageBounds,
   getGeoPackageGeometryTypeName,
   getGeoPackagePropertyColumns,
+  normalizeGeoPackageCrsCode,
+  getGeoPackageSpatialReferences,
   getUniqueGeoPackageLayerNames,
   quoteSqliteIdentifier,
   toGeoPackageValue,
@@ -24,10 +24,10 @@ export async function createGeoPackageFile(
   const db: Database = new SQL.Database();
 
   const [sanitizedLayer] = getUniqueGeoPackageLayerNames([layerName || 'features']);
-  const srsIdMatch = crsCode.match(/\d+/);
-  const srsId = srsIdMatch ? parseInt(srsIdMatch[0], 10) : 4326;
-  const crsInfo = getCRSByCode(crsCode);
-  const wkt = getWKTForCRS(crsCode);
+  const spatialReferences = getGeoPackageSpatialReferences([crsCode]);
+  const srsId = spatialReferences.find(
+    reference => reference.code === normalizeGeoPackageCrsCode(crsCode)
+  )?.srsId || 4326;
 
   const features = geojson.features || (geojson.type === 'Feature' ? [geojson] : []);
   const geomType = getGeoPackageGeometryTypeName(features);
@@ -50,17 +50,16 @@ export async function createGeoPackageFile(
   `);
 
   db.run(`
-    INSERT INTO gpkg_spatial_ref_sys VALUES 
+    INSERT INTO gpkg_spatial_ref_sys VALUES
     ('Undefined Cartesian', -1, 'NONE', -1, 'undefined', 'undefined cartesian coordinate reference system'),
-    ('Undefined Geographic', 0, 'NONE', 0, 'undefined', 'undefined geographic coordinate reference system'),
-    (?, ?, 'EPSG', ?, ?, ?);
-  `, [
-    crsInfo?.name || crsCode,
-    srsId,
-    srsId,
-    wkt,
-    crsInfo?.area || 'Global'
-  ]);
+    ('Undefined Geographic', 0, 'NONE', 0, 'undefined', 'undefined geographic coordinate reference system');
+  `);
+  for (const reference of spatialReferences) {
+    db.run(
+      'INSERT INTO gpkg_spatial_ref_sys VALUES (?, ?, \'EPSG\', ?, ?, ?);',
+      [reference.name, reference.srsId, reference.srsId, reference.wkt, reference.description]
+    );
+  }
 
   // 3. Create gpkg_contents table
   db.run(`

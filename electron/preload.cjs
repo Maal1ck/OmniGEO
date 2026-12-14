@@ -15,3 +15,7 @@ contextBridge.exposeInMainWorld('omniGeoLicense', {
   startTrial: () => ipcRenderer.invoke('license:start-trial'),
   deactivate: () => ipcRenderer.invoke('license:deactivate'),
 });
+
+contextBridge.exposeInMainWorld('omniGeoDesktop', {
+  exportFileGdb: (request) => ipcRenderer.invoke('filegdb:export', request),
+});
