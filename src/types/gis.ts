@@ -162,6 +162,7 @@ export interface BatchSettings {
   targetFormat: SupportedFormat;
   targetCRS: string;
   crsMode: 'reproject' | 'assign' | 'preserve';
+  workspaceResultMode: 'replace' | 'copy';
   excelDateFormat?: string;
   namingPattern: string; // e.g. "{name}_{crs}" or "{name}_converted"
   collisionPolicy: 'rename' | 'overwrite' | 'skip';

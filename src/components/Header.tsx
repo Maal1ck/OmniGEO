@@ -39,7 +39,7 @@ import { PRESET_PROFILES } from '../core/presets';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
 
-export type NavTab = 'craft' | 'workspace' | 'lab' | 'map' | 'monitor' | 'scripts' | 'showcase';
+export type NavTab = 'craft' | 'workspace' | 'map' | 'monitor' | 'scripts' | 'showcase';
 
 interface HeaderProps {
   activeTab: NavTab;
@@ -120,9 +120,8 @@ export const Header: React.FC<HeaderProps> = ({
   const SECTIONS: Record<NavTab, { step?: string; title: string; hint: string }> = {
     craft: { title: t.header.craftTab, hint: sh.hintCraft },
     workspace: { step: '01', title: t.header.workspaceTab, hint: sh.hintWorkspace },
-    lab: { step: '02', title: t.header.labTab, hint: sh.hintLab },
-    map: { step: '03', title: t.header.mapTab, hint: sh.hintMap },
-    monitor: { step: '04', title: t.header.monitorTab, hint: sh.hintMonitor },
+    map: { step: '02', title: t.header.mapTab, hint: sh.hintMap },
+    monitor: { step: '03', title: t.header.monitorTab, hint: sh.hintMonitor },
     scripts: { title: t.header.scriptsTab, hint: sh.hintScripts },
     showcase: { title: t.header.showcaseTab, hint: sh.hintShowcase },
   };

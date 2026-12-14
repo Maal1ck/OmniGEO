@@ -169,7 +169,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       actionLabel: t.craft.reprojectWgs84Btn,
       onExecute: () => {
         setSettings(s => ({ ...s, targetCRS: 'EPSG:4326', crsMode: 'reproject' }));
-        setActiveTab('lab');
+        setActiveTab('workspace');
         showToast(t.craft.reprojectWgs84Toast);
       },
     },
@@ -185,7 +185,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       actionLabel: t.craft.reprojectMercatorBtn,
       onExecute: () => {
         setSettings(s => ({ ...s, targetCRS: 'EPSG:3857', crsMode: 'reproject' }));
-        setActiveTab('lab');
+        setActiveTab('workspace');
         showToast(t.craft.reprojectMercatorToast);
       },
     },
@@ -207,7 +207,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
           generateQgisProject: true,
         }));
         setSettings(s => ({ ...s, targetFormat: 'geopackage' }));
-        setActiveTab('lab');
+        setActiveTab('workspace');
         showToast(t.craft.gpkgBundleToast);
       },
     },
@@ -223,7 +223,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       actionLabel: t.craft.shpBtn,
       onExecute: () => {
         setSettings(s => ({ ...s, targetFormat: 'shapefile' }));
-        setActiveTab('lab');
+        setActiveTab('workspace');
         showToast(t.craft.shpToast);
       },
     },
@@ -464,7 +464,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
           <ol className="grid grid-cols-2 lg:grid-cols-4 border-t border-[var(--og-line)] divide-x divide-[var(--og-line)] rtl:divide-x-reverse">
             {([
               { tab: 'workspace', n: '01', title: t.shell.stepImport, desc: t.shell.stepImportDesc, done: datasets.length > 0 },
-              { tab: 'lab', n: '02', title: t.shell.stepConfigure, desc: t.shell.stepConfigureDesc, done: false },
+              { tab: 'workspace', n: '02', title: t.shell.stepConfigure, desc: t.shell.stepConfigureDesc, done: false },
               { tab: 'map', n: '03', title: t.shell.stepInspect, desc: t.shell.stepInspectDesc, done: false },
               { tab: 'monitor', n: '04', title: t.shell.stepRun, desc: t.shell.stepRunDesc, done: false },
             ] as Array<{ tab: NavTab; n: string; title: string; desc: string; done: boolean }>).map((s, i, arr) => {

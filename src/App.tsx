@@ -4,6 +4,7 @@ import {
   BatchSettings, 
   ConsolidationSettings, 
   ConversionJob, 
+  AttributeField,
   PresetProfile, 
   QAQCReportData, 
   SchemaHarmonizerConfig, 
@@ -18,7 +19,6 @@ import { SideRail, RailMeta } from './components/SideRail';
 import { StatusBar } from './components/StatusBar';
 import { CraftStudio } from './components/CraftStudio';
 import { BatchWorkspace } from './components/BatchWorkspace';
-import { ConversionLab } from './components/ConversionLab';
 import { MapPreview } from './components/MapPreview';
 import { JobMonitor } from './components/JobMonitor';
 import { SchemaEnrichmentStudio } from './components/SchemaEnrichmentStudio';
@@ -37,6 +37,7 @@ import { PostgresReportModal } from './components/PostgresReportModal';
 import { RelationshipMapperModal } from './components/RelationshipMapperModal';
 import { GdbEditorModal } from './components/GdbEditorModal';
 import { DataCleaningAuditModal } from './components/DataCleaningAuditModal';
+import { DatasetHistoryModal } from './components/DatasetHistoryModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
 import { DiscoveredGdbRelationship, exportDatasetsToFileGdbZip } from './core/fileGdbEngine';
 import { generateAutoHarmonizerRules, applySchemaHarmonization } from './core/schemaHarmonizer';
@@ -47,6 +48,12 @@ import { LicenseStatus, fetchLicenseStatus, isElectronDesktopRuntime } from './c
 import { useTheme } from './core/theme';
 import { getCRSByCode } from './core/crsDefinitions';
 import { computeGeoJSONBounds, detectGeometryType } from './core/geometryValidation';
+import {
+  loadWorkspaceDatasets,
+  moveDatasetHistory,
+  persistWorkspaceTransition,
+  restoreDatasetVersion,
+} from './core/workspaceHistory';
 
 function getCombinedContainerFileName(format: 'geopackage' | 'filegdb', name: string): string {
   const extension = format === 'geopackage' ? '.gpkg' : '.gdb.zip';
@@ -54,12 +61,116 @@ function getCombinedContainerFileName(format: 'geopackage' | 'filegdb', name: st
   return `${baseName}${extension}`;
 }
 
+function getFieldsFromGeoJSON(geojson: any): AttributeField[] {
+  const properties: Record<string, unknown>[] = (geojson?.features || [])
+    .map((feature: any) => feature?.properties)
+    .filter((value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object'));
+  const names = new Set<string>();
+  properties.forEach((value: Record<string, unknown>) => Object.keys(value).forEach((name) => names.add(name)));
+
+  return Array.from(names, (name) => {
+    const samples = properties
+      .map((value: Record<string, unknown>) => value[name])
+      .filter((value: unknown) => value !== null && value !== undefined)
+      .slice(0, 5);
+    const sample = samples[0];
+    const type: AttributeField['type'] = typeof sample === 'number'
+      ? 'number'
+      : typeof sample === 'boolean'
+        ? 'boolean'
+        : sample && typeof sample === 'object'
+          ? 'object'
+          : 'string';
+    return {
+      name,
+      type,
+      sampleValues: samples.filter((value): value is string | number | boolean => (
+        typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+      )),
+    };
+  });
+}
+
 export default function App() {
   const { theme } = useTheme();
-  // Work queue starts clean for user imports
-  const [datasets, setDatasets] = useState<SpatialDataset[]>([]);
+  const [datasets, setDatasetState] = useState<SpatialDataset[]>([]);
+  const datasetsRef = useRef<SpatialDataset[]>([]);
+  const workspaceWritesRef = useRef<Promise<void>>(Promise.resolve());
+  const workspaceReadyRef = useRef(false);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceStorageError, setWorkspaceStorageError] = useState<string | null>(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(null);
+  const [historyDatasetId, setHistoryDatasetId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('craft');
+
+  useEffect(() => {
+    let active = true;
+    loadWorkspaceDatasets()
+      .then((savedDatasets) => {
+        if (!active) return;
+        datasetsRef.current = savedDatasets;
+        setDatasetState(savedDatasets);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          const message = error instanceof Error ? error.message : String(error);
+          setWorkspaceStorageError(`Could not restore the local workspace: ${message}`);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          workspaceReadyRef.current = true;
+          setWorkspaceReady(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateDatasets = (
+    update: React.SetStateAction<SpatialDataset[]>,
+    label = 'Workspace edit',
+  ) => {
+    if (!workspaceReadyRef.current) {
+      setWorkspaceStorageError('The workspace is still loading. Please wait before changing datasets.');
+      return;
+    }
+
+    const previousDatasets = datasetsRef.current;
+    const nextDatasets = typeof update === 'function' ? update(previousDatasets) : update;
+    if (nextDatasets === previousDatasets) return;
+
+    datasetsRef.current = nextDatasets;
+    setDatasetState(nextDatasets);
+    workspaceWritesRef.current = workspaceWritesRef.current
+      .then(() => persistWorkspaceTransition(previousDatasets, nextDatasets, label))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        setWorkspaceStorageError(`Workspace changes are active but could not be saved locally: ${message}`);
+      });
+  };
+  const setDatasets: React.Dispatch<React.SetStateAction<SpatialDataset[]>> = (update) => {
+    updateDatasets(update);
+  };
+
+  const handleMoveDatasetHistory = async (datasetId: string, direction: 'undo' | 'redo') => {
+    await workspaceWritesRef.current;
+    const restored = await moveDatasetHistory(datasetId, direction);
+    if (!restored) throw new Error(`No ${direction} version is available for this dataset.`);
+    const nextDatasets = datasetsRef.current.map((dataset) => dataset.id === datasetId ? restored : dataset);
+    datasetsRef.current = nextDatasets;
+    setDatasetState(nextDatasets);
+  };
+
+  const handleRestoreDatasetVersion = async (datasetId: string, versionId: string) => {
+    await workspaceWritesRef.current;
+    const restored = await restoreDatasetVersion(datasetId, versionId);
+    const nextDatasets = datasetsRef.current.map((dataset) => dataset.id === datasetId ? restored : dataset);
+    datasetsRef.current = nextDatasets;
+    setDatasetState(nextDatasets);
+  };
+
 
   // Conversion settings
   const [selectedPresetId, setSelectedPresetId] = useState<string>('preset-gpkg-standard');
@@ -67,6 +178,7 @@ export default function App() {
     targetFormat: 'geopackage',
     targetCRS: 'EPSG:4326',
     crsMode: 'reproject',
+    workspaceResultMode: 'replace',
     excelDateFormat: 'yyyy-mm-dd',
     namingPattern: '{name}_{crs}',
     collisionPolicy: 'rename',
@@ -189,18 +301,18 @@ export default function App() {
     updatedDatasets: SpatialDataset[],
     updatedRelationships: DefinedRelationship[]
   ) => {
-    setDatasets(updatedDatasets);
+    updateDatasets(updatedDatasets, 'Relationship mapping');
     setDefinedRelationships(updatedRelationships);
   };
 
   const handleAddConcatenatedDataset = (newDataset: SpatialDataset) => {
-    setDatasets(prev => [newDataset, ...prev]);
+    updateDatasets(prev => [newDataset, ...prev], 'Dataset concatenated');
     setSelectedDatasetId(newDataset.id);
     setActiveTab('workspace');
   };
 
   const handleAddJoinedDataset = (newDataset: SpatialDataset) => {
-    setDatasets(prev => [newDataset, ...prev]);
+    updateDatasets(prev => [newDataset, ...prev], 'Dataset joined');
     setSelectedDatasetId(newDataset.id);
     setActiveTab('workspace');
   };
@@ -229,7 +341,7 @@ export default function App() {
     const target = datasets.find(d => d.id === selectedDatasetId) || datasets[0];
     if (!target) return;
     const { updatedDataset } = appendSurfaceColumnToDataset(target, unit);
-    setDatasets(prev => prev.map(d => d.id === updatedDataset.id ? updatedDataset : d));
+    updateDatasets(prev => prev.map(d => d.id === updatedDataset.id ? updatedDataset : d), 'Surface calculation');
   };
 
   // Synchronize preset selection
@@ -252,7 +364,13 @@ export default function App() {
 
   // Update a single dataset from Pre-Flight Doctor
   const handleUpdateDataset = (updated: SpatialDataset) => {
-    setDatasets(prev => prev.map(d => d.id === updated.id ? updated : d));
+    updateDatasets(prev => prev.map(d => d.id === updated.id ? updated : d), 'Dataset edited');
+  };
+
+  const handleOpenDatasetHistory = async (datasetId: string) => {
+    setSelectedDatasetId(datasetId);
+    await workspaceWritesRef.current;
+    setHistoryDatasetId(datasetId);
   };
 
   // Build jobs from datasets (all or selective subset)
@@ -278,7 +396,7 @@ export default function App() {
         datasetId: d.id,
         inputDatasetName: d.originalFileName,
         inputFormat: d.format,
-        sourceCRS: d.detectedCRS?.code || (datasetCrsMode === 'preserve' ? 'Not applicable' : 'EPSG:4326'),
+        sourceCRS: d.detectedCRS?.code || (datasetCrsMode === 'preserve' ? 'Not applicable' : 'Unknown'),
         targetFormat: settings.targetFormat,
         targetCRS: settings.targetCRS,
         crsMode: datasetCrsMode,
@@ -388,6 +506,56 @@ export default function App() {
     // Run pool
     const workers = Array.from({ length: maxWorkers }, () => worker());
     await Promise.all(workers);
+
+    const jobsInThisRun = new Set(initialJobs.map((job) => job.id));
+    const successfulOutputs = updatedJobs.filter((job) =>
+      jobsInThisRun.has(job.id) &&
+      (job.status === 'completed' || job.status === 'completed_warnings') &&
+      job.outputGeojson,
+    );
+    if (!settings.isDryRun && successfulOutputs.length > 0) {
+      updateDatasets((currentDatasets) => currentDatasets.flatMap((source) => {
+        const job = successfulOutputs.find((candidate) => candidate.datasetId === source.id);
+        if (!job) return [source];
+
+        const validationIssues = source.validationIssues.filter((issue) =>
+          !issue.message.toLowerCase().includes('crs') &&
+          !issue.message.toLowerCase().includes('spatial reference') &&
+          !issue.message.toLowerCase().includes('projection'),
+        );
+        const outputCrs = job.crsMode === 'preserve'
+          ? source.detectedCRS
+          : getCRSByCode(job.targetCRS);
+        const id = settings.workspaceResultMode === 'copy'
+          ? `${source.id}-copy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          : source.id;
+        const processed: SpatialDataset = {
+          ...source,
+          id,
+          name: settings.workspaceResultMode === 'copy' ? `${source.name} (processed copy)` : source.name,
+          originalFileName: job.outputFileName,
+          format: job.targetFormat,
+          sizeBytes: job.outputSize ?? source.sizeBytes,
+          featureCount: job.outputGeojson.features?.length ?? source.featureCount,
+          geometryType: detectGeometryType(job.outputGeojson),
+          detectedCRS: outputCrs,
+          crsStatus: outputCrs ? 'verified' : 'missing',
+          bounds: computeGeoJSONBounds(job.outputGeojson),
+          fields: getFieldsFromGeoJSON(job.outputGeojson),
+          geojson: job.outputGeojson,
+          sidecars: undefined,
+          rawFiles: undefined,
+          gdbSourceName: undefined,
+          validationIssues,
+          status: validationIssues.some((issue) => issue.severity === 'error')
+            ? 'invalid'
+            : validationIssues.some((issue) => issue.severity === 'warning')
+              ? 'warning'
+              : 'ready',
+        };
+        return settings.workspaceResultMode === 'copy' ? [source, processed] : [processed];
+      }), 'Batch processing');
+    }
 
     setIsProcessing(false);
     const durationSec = Math.max(1, Math.round((Date.now() - startTime) / 1000));
@@ -618,6 +786,15 @@ export default function App() {
         licenseStatus={licenseStatus}
       />
 
+      {workspaceStorageError && (
+        <div role="alert" className="flex items-center justify-between gap-4 border-b border-rose-500/30 bg-rose-950/80 px-4 py-2 text-xs text-rose-100">
+          <span>{workspaceStorageError}</span>
+          <button type="button" onClick={() => setWorkspaceStorageError(null)} className="shrink-0 rounded px-2 py-1 hover:bg-white/10">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Main Work Area Views */}
       <main className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
         {activeTab === 'craft' && (
@@ -649,6 +826,10 @@ export default function App() {
           <BatchWorkspace
             datasets={datasets}
             setDatasets={setDatasets}
+            settings={settings}
+            setSettings={setSettings}
+            consolidationSettings={consolidationSettings}
+            setConsolidationSettings={setConsolidationSettings}
             selectedDatasetId={selectedDatasetId}
             setSelectedDatasetId={setSelectedDatasetId}
             onPreviewOnMap={handlePreviewOnMap}
@@ -666,23 +847,8 @@ export default function App() {
             onAddDiscoveredGdbRelationships={handleAddDiscoveredGdbRelationships}
             onOpenDataCleaning={handleOpenDataCleaning}
             onOpenScriptStudio={handleOpenScriptStudio}
-          />
-        )}
-
-        {activeTab === 'lab' && (
-          <ConversionLab
-            settings={settings}
-            setSettings={setSettings}
-            consolidationSettings={consolidationSettings}
-            setConsolidationSettings={setConsolidationSettings}
-            onOpenCRSModal={() => setIsCRSModalOpen(true)}
-            isCRSModalOpen={isCRSModalOpen}
-            onCloseCRSModal={() => setIsCRSModalOpen(false)}
-            onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
-            onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
-            harmonizerRulesCount={harmonizerConfig.rules.length}
-            onOpenConcatenationModal={() => handleOpenConcatenationModal()}
-            onOpenPostgisModal={() => handleOpenPostgisModal()}
+            onOpenDatasetHistory={handleOpenDatasetHistory}
+            onOpenTargetCRS={() => setIsCRSModalOpen(true)}
           />
         )}
 
@@ -882,6 +1048,15 @@ export default function App() {
         onUpdateDataset={handleUpdateDataset}
       />
 
+      <DatasetHistoryModal
+        isOpen={historyDatasetId !== null}
+        datasetId={historyDatasetId}
+        datasetName={datasets.find((dataset) => dataset.id === historyDatasetId)?.name || 'Dataset'}
+        onClose={() => setHistoryDatasetId(null)}
+        onMoveHistory={handleMoveDatasetHistory}
+        onRestoreVersion={handleRestoreDatasetVersion}
+      />
+
       {/* Offline-First Desktop License Gate & Manager */}
       {licenseStatus && (
         <LicenseGateModal
@@ -893,6 +1068,11 @@ export default function App() {
           isGatePreviewActive={isLicenseGatePreview}
           onToggleGatePreview={() => setIsLicenseGatePreview((v) => !v)}
         />
+      )}
+      {!workspaceReady && (
+        <div role="status" className="fixed inset-0 z-[200] flex items-center justify-center bg-[#0D1413] text-sm font-medium text-stone-200">
+          Restoring local workspace…
+        </div>
       )}
     </div>
   );

@@ -7,7 +7,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   Layers,
-  Settings2,
   Map as MapIcon,
   Activity,
   FileCode2,
@@ -72,9 +71,8 @@ export const SideRail: React.FC<SideRailProps> = ({ activeTab, setActiveTab, met
     id: NavTab; n: string; label: string; sub: string; Icon: React.ElementType; done: boolean; live: boolean;
   }> = [
     { id: 'workspace', n: '01', label: t.header.workspaceTab, sub: importMeta, Icon: Layers, done: meta.datasetCount > 0, live: false },
-    { id: 'lab', n: '02', label: t.header.labTab, sub: `${meta.format.toUpperCase()} · ${meta.crs}`, Icon: Settings2, done: false, live: false },
-    { id: 'map', n: '03', label: t.header.mapTab, sub: meta.selectedName ?? s.noSelection, Icon: MapIcon, done: false, live: false },
-    { id: 'monitor', n: '04', label: t.header.monitorTab, sub: runMeta, Icon: Activity, done: meta.completed > 0 && meta.running === 0, live: meta.running > 0 },
+    { id: 'map', n: '02', label: t.header.mapTab, sub: meta.selectedName ?? s.noSelection, Icon: MapIcon, done: false, live: false },
+    { id: 'monitor', n: '03', label: t.header.monitorTab, sub: runMeta, Icon: Activity, done: meta.completed > 0 && meta.running === 0, live: meta.running > 0 },
   ];
 
   const toolkit: Array<{ id: NavTab; label: string; Icon: React.ElementType }> = [

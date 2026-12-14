@@ -298,7 +298,7 @@ export const ShowcaseWebsite: React.FC<ShowcaseWebsiteProps> = ({
       proTip: lang === 'fr'
         ? 'OmniGeo préserve 100% de la confidentialité de vos données géospatiales : aucun octet ne transite sur un serveur distant.'
         : 'OmniGeo operates 100% client-side via WebAssembly: zero telemetry, zero data exfiltration, air-gapped security.',
-      actionTab: 'lab' as NavTab,
+      actionTab: 'workspace' as NavTab,
       actionLabel: lang === 'fr' ? 'Accéder au Labo de Conversion' : 'Open Conversion Lab',
     }
   ];

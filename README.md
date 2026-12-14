@@ -27,15 +27,17 @@ OmniGeo provides a clean, modern, local-first processing workbench for GIS analy
 - **Sidecar Intelligence:** Recognizes a Shapefile as an interdependent bundle (`.shp`, `.shx`, `.dbf`, `.prj`, `.cpg`). Warns immediately when critical index (`.shx`) or table (`.dbf`) sidecars are missing.
 - **Non-blocking Metadata Extraction:** Inspects geometry type, feature count, detected CRS, and coordinate bounds.
 - **Filtering & Search:** Real-time search across file names, detected CRS, format pills, and validation status.
+- **Local Workspace Persistence:** Imported datasets and their edits are saved in browser/Electron IndexedDB and restored on restart. Original files on disk are never overwritten.
 
-### 2.2 Conversion Lab
-- **Target Format Engine:** One-click batch format targeting with customizable layer names.
+### 2.2 Workspace Processing & Version History
+- **Integrated Processing Controls:** Choose output format, target CRS, coordinate operation, and naming pattern directly in the Workspace.
+- **Update or Copy:** Apply successful batch changes to the current workspace dataset or add the processed result as a separate copy. Dry-run validates without changing workspace data.
 - **Coordinate Reference System (CRS) Registry:** Searchable offline catalogue of more than 6,900 EPSG geographic and projected coordinate systems plus custom PROJ string definitions. Shapefile `.prj` detection uses the top-level authority identifier and preserves the source coordinate values.
 - **Reproject vs. Assign CRS Distinction:**
-  - *Reproject:* Calculates new coordinate coordinates via PROJ mathematical equations.
+  - *Reproject:* Transforms coordinates via PROJ mathematical equations.
   - *Assign:* Metadata override only; preserves numerical coordinates without distortion.
-- **Collision Protection:** Configurable auto-increment renaming (`{name}_1.gpkg`), safe overwrite with confirmation, or skip existing outputs.
-- **Dry-Run Mode:** Full pre-flight audit that identifies naming collisions, unclosed rings, NaN coordinates, and format limitations without writing files to disk.
+- **Undo and Version Restore:** Each workspace dataset retains its latest 20 saved versions, with undo, redo, and restore controls in its version history.
+- **Combined Export:** Optionally package processed outputs into a single GeoPackage or File Geodatabase archive.
 
 ### 2.3 Interactive Map Preview & Attribute Inspection
 - **Leaflet Vector Canvas:** Interactive map with pan, zoom to extent, and layer switching.

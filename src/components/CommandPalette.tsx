@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { 
   Search, 
   Layers, 
-  Settings2, 
   Map as MapIcon, 
   Activity, 
   Play, 
@@ -104,13 +103,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Navigation',
       icon: <Layers className="w-4 h-4 text-amber-400" />,
       run: () => { setActiveTab('workspace'); onClose(); },
-    },
-    {
-      id: 'nav-lab',
-      title: 'Go to Conversion Lab',
-      category: 'Navigation',
-      icon: <Settings2 className="w-4 h-4 text-amber-400" />,
-      run: () => { setActiveTab('lab'); onClose(); },
     },
     {
       id: 'nav-map',
