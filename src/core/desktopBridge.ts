@@ -1,6 +1,7 @@
 export interface FileGdbExportLayer {
   name: string;
   crsCode: string | null;
+  isNonSpatial?: boolean;
   geojson: any;
 }
 

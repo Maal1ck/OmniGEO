@@ -104,19 +104,7 @@ export function isWktDegreeSystem(wkt: string): boolean {
   const isProjected = upper.includes('PROJCS') || upper.includes('PROJECTEDCRS');
   if (!isProjected) return true;
 
-  const topMatch = /^(?:PROJCS|PROJECTEDCRS|GEOGCS|GEODETICCRS|GEOGRAPHICCRS)\s*\[\s*["']([^"']+)["']/i.exec(upper);
-  const topName = topMatch ? topMatch[1].toUpperCase() : '';
-  if (
-    topName.includes('DEGREE') || 
-    topName.includes('DEGREES') || 
-    topName.includes('104261') ||
-    topName.includes('SUD_MAROC_DEGREE') ||
-    topName.includes('NORD_MAROC_DEGREE')
-  ) {
-    return true;
-  }
-
-  const allUnits = Array.from(upper.matchAll(/UNIT\s*\[\s*["']([^"']+)["']/gi)).map(m => m[1]);
+  const allUnits = Array.from(upper.matchAll(/(?:LENGTHUNIT|UNIT)\s*\[\s*["']([^"']+)["']/gi)).map(m => m[1]);
   const outerUnit = allUnits[allUnits.length - 1] || '';
   if (outerUnit.toUpperCase().includes('DEGREE')) return true;
 
@@ -245,7 +233,7 @@ export function matchEsriProjectionName(prjText: string): CRSInfo | null {
 
   // 1. FIRST-CLASS MOROCCAN GEODETIC DEGREE DETECTION:
   // "Sud_Maroc_degree", "Nord_Maroc_degree", and "Merchich (degrees)" are explicitly EPSG:4261 (Merchich geographic 2D in degrees)
-  if (
+  if (!isProjected && (
     upper.includes('SUD_MAROC_DEGREE') ||
     upper.includes('SUD MAROC DEGREE') ||
     upper.includes('SUD_MAROC_DEGREES') ||
@@ -255,7 +243,7 @@ export function matchEsriProjectionName(prjText: string): CRSInfo | null {
     upper.includes('NORD_MAROC_DEGREE') ||
     upper.includes('NORD MAROC DEGREE') ||
     (isGeographic && (upper.includes('MERCHICH') || upper.includes('SUD_MAROC') || upper.includes('SUD MAROC') || upper.includes('MAROC')))
-  ) {
+  )) {
     return getCRSByCode('EPSG:4261');
   }
 
@@ -283,7 +271,7 @@ export function matchEsriProjectionName(prjText: string): CRSInfo | null {
      (normProjName.includes('MAROC') && normProjName.includes('SUD')) ||
      (upper.includes('SUD') && upper.includes('MAROC')) ||
      upper.includes('MERCHICH_SUD_MAROC')) &&
-    !upper.includes('DEGREE')
+    !isWktDegreeSystem(prjText)
   ) {
     return getCRSByCode('EPSG:26192');
   }
@@ -294,15 +282,15 @@ export function matchEsriProjectionName(prjText: string): CRSInfo | null {
      (normProjName.includes('MAROC') && normProjName.includes('NORD')) ||
      (upper.includes('NORD') && upper.includes('MAROC')) ||
      upper.includes('MERCHICH_NORD_MAROC')) &&
-    !upper.includes('DEGREE')
+    !isWktDegreeSystem(prjText)
   ) {
     return getCRSByCode('EPSG:26191');
   }
 
-  if (normProjName.includes('SAHARA NORD') && !upper.includes('DEGREE')) {
+  if (normProjName.includes('SAHARA NORD') && !isWktDegreeSystem(prjText)) {
     return getCRSByCode('EPSG:26194');
   }
-  if (normProjName.includes('SAHARA SUD') && !upper.includes('DEGREE')) {
+  if (normProjName.includes('SAHARA SUD') && !isWktDegreeSystem(prjText)) {
     return getCRSByCode('EPSG:26195');
   }
   if (normProjName.includes('MERCHICH') && !isProjected) {
@@ -440,9 +428,10 @@ export function detectCRSFromPRJRobust(prjContent: string): CRSInfo | null {
   if (!prjContent || !prjContent.trim()) return null;
 
   const upper = prjContent.toUpperCase();
+  const isProjected = upper.includes('PROJCS') || upper.includes('PROJECTEDCRS');
 
   // Explicit Moroccan Degree Systems: Sud_Maroc_degree is canonical EPSG:4261 (Merchich geographic 2D in degrees)
-  if (
+  if (!isProjected && (
     upper.includes('SUD_MAROC_DEGREE') ||
     upper.includes('SUD MAROC DEGREE') ||
     upper.includes('SUD_MAROC_DEGREES') ||
@@ -451,11 +440,9 @@ export function detectCRSFromPRJRobust(prjContent: string): CRSInfo | null {
     upper.includes('MERCHICH_DEGREES') ||
     upper.includes('MERCHICH (DEGREES)') ||
     upper.includes('104261')
-  ) {
+  )) {
     return getCRSByCode('EPSG:4261');
   }
-
-  const isProjected = upper.includes('PROJCS') || upper.includes('PROJECTEDCRS');
 
   // 1. Check for authority codes (supporting both EPSG and ESRI authority tags)
   const authorities = extractWktAuthorities(prjContent);
@@ -466,8 +453,13 @@ export function detectCRSFromPRJRobust(prjContent: string): CRSInfo | null {
         a.blockType === 'PROJCS' || a.blockType === 'PROJECTEDCRS' || a.depth === 1
       );
       if (projAuth) {
-        if (projAuth.code === '104261' || (projAuth.code === '102192' && upper.includes('DEGREE'))) {
-          return getCRSByCode('EPSG:4261');
+        if (projAuth.authorityType === 'ESRI') {
+          const esriAliases: Record<string, string> = {
+            '102191': 'EPSG:26191',
+            '102192': 'EPSG:26192',
+          };
+          const alias = esriAliases[projAuth.code];
+          if (alias) return getCRSByCode(alias);
         }
         const found = getCRSByCode(`EPSG:${projAuth.code}`);
         if (found) return found;

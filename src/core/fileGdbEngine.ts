@@ -1671,6 +1671,7 @@ export async function exportDatasetsToFileGdbZip(
     datasets: datasets.map(dataset => ({
       name: dataset.name,
       crsCode: dataset.detectedCRS?.code || null,
+      isNonSpatial: dataset.isNonSpatial || dataset.geometryType === 'Unknown',
       geojson: dataset.geojson,
     })),
   };
