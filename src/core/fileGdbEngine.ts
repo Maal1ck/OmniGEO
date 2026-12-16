@@ -12,7 +12,7 @@ import {
 } from '../types/gis';
 import type { FileGdbExportRequest } from './desktopBridge';
 import { COMMON_CRS_LIST, getCRSByCode } from './crsDefinitions';
-import { computeGeoJSONBounds, detectGeometryType, validateDatasetGeometries } from './geometryValidation';
+import { computeGeoJSONBounds, detectGeometryType, hasGeometryCoordinates, validateDatasetGeometries } from './geometryValidation';
 import { extractSchemaFields } from './formatParsers';
 
 export interface DiscoveredGdbRelationship {
@@ -1668,12 +1668,16 @@ export async function exportDatasetsToFileGdbZip(
 
   const request: FileGdbExportRequest = {
     gdbBaseName,
-    datasets: datasets.map(dataset => ({
-      name: dataset.name,
-      crsCode: dataset.detectedCRS?.code || null,
-      isNonSpatial: dataset.isNonSpatial || dataset.geometryType === 'Unknown',
-      geojson: dataset.geojson,
-    })),
+    datasets: datasets.map(dataset => {
+      const features = dataset.geojson?.features
+        || (dataset.geojson?.type === 'Feature' ? [dataset.geojson] : []);
+      return {
+        name: dataset.name,
+        crsCode: dataset.detectedCRS?.code || null,
+        isNonSpatial: !features.some((feature: any) => hasGeometryCoordinates(feature?.geometry)),
+        geojson: dataset.geojson,
+      };
+    }),
   };
   const bytes = await window.omniGeoDesktop.exportFileGdb(request);
   const buffer = new ArrayBuffer(bytes.byteLength);

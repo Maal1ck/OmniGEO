@@ -7,6 +7,7 @@ import { geojsonToDXF, geojsonToGPX } from './cadParser';
 import { geojsonToExcelBuffer } from './excelParser';
 import { getCRSByCode } from './crsDefinitions';
 import { exportDatasetsToFileGdbZip } from './fileGdbEngine';
+import { hasGeometryCoordinates } from './geometryValidation';
 
 export function resolveOutputFileName(
   inputName: string,
@@ -89,9 +90,11 @@ export async function executeConversionJob(
 
     // 1. Verify CRS
     const targetCRSCode = job.targetCRS;
-    const hasSpatialGeometry = !dataset.isNonSpatial &&
-      dataset.geometryType !== 'Unknown' &&
-      (dataset.geojson?.features || []).some((feature: any) => Boolean(feature?.geometry));
+    const sourceFeatures = dataset.geojson?.features
+      || (dataset.geojson?.type === 'Feature' ? [dataset.geojson] : []);
+    const hasSpatialGeometry = sourceFeatures.some(
+      (feature: any) => hasGeometryCoordinates(feature?.geometry)
+    );
     if (hasSpatialGeometry && !dataset.detectedCRS && job.crsMode === 'reproject') {
       throw new Error(
         `Cannot reproject "${dataset.name}" because its source CRS is missing. Assign the correct CRS in the Workspace first.`

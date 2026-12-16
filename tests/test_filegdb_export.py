@@ -72,3 +72,45 @@ def test_invalid_request_does_not_create_output(tmp_path):
     with pytest.raises(ValueError, match="at least one dataset"):
         export_filegdb({"datasets": []}, output)
     assert not output.exists()
+
+
+def test_spatial_geometry_takes_precedence_over_stale_nonspatial_flag(tmp_path):
+    output = tmp_path / "geometry.zip"
+    request = {
+        "gdbBaseName": "geometry",
+        "datasets": [{
+            "name": "points",
+            "crsCode": "EPSG:4326",
+            "isNonSpatial": True,
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [_point_feature(-7, 32, "preserved")],
+            },
+        }],
+    }
+
+    export_filegdb(request, output)
+
+    with zipfile.ZipFile(output) as archive:
+        archive.extractall(tmp_path / "extracted")
+    points = pyogrio.read_dataframe(tmp_path / "extracted" / "geometry.gdb", layer="points")
+    assert points.geometry.iloc[0].x == -7
+
+
+def test_spatial_layer_without_geometry_fails_instead_of_becoming_a_table(tmp_path):
+    output = tmp_path / "missing-geometry.zip"
+    request = {
+        "gdbBaseName": "missing_geometry",
+        "datasets": [{
+            "name": "points",
+            "crsCode": "EPSG:4326",
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "properties": {"label": "missing"}, "geometry": None}],
+            },
+        }],
+    }
+
+    with pytest.raises(ValueError, match="marked spatial but has no valid geometry"):
+        export_filegdb(request, output)
+    assert not output.exists()

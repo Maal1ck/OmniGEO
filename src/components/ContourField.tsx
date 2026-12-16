@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useRef, useState } from 'react';
-import { useI18n } from '../core/i18n';
+import React, { useMemo } from 'react';
 
 /** Closed, smooth contour around (cx,cy): radius wobbles with a few harmonics. */
 function contour(cx: number, cy: number, R: number, seed: number, n = 18): string {
@@ -29,18 +28,8 @@ function contour(cx: number, cy: number, R: number, seed: number, n = 18): strin
 }
 
 const W = 520, H = 380;
-// Bounding box of the artwork = Senegal river valley → Atlas, purely decorative but plausible.
-const LON0 = -17.5, LON1 = -4.5, LAT0 = 12.5, LAT1 = 22.5;
 
-/**
- * Decorative topographic field. Moving the pointer reads out coordinates
- * (a survey-desk detail that also hints at what the tool is for).
- */
 export const ContourField: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { t } = useI18n();
-  const ref = useRef<SVGSVGElement>(null);
-  const [cur, setCur] = useState<{ x: number; y: number } | null>(null);
-
   const paths = useMemo(() => {
     const out: Array<{ d: string; major: boolean }> = [];
     for (let k = 1; k <= 15; k++) out.push({ d: contour(185, 205, k * 13.5, 0.6 + k * 0.11), major: k % 5 === 0 });
@@ -48,22 +37,10 @@ export const ContourField: React.FC<{ className?: string }> = ({ className = '' 
     return out;
   }, []);
 
-  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const r = ref.current!.getBoundingClientRect();
-    setCur({ x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H });
-  };
-
-  const lon = cur ? LON0 + (cur.x / W) * (LON1 - LON0) : 0;
-  const lat = cur ? LAT1 - (cur.y / H) * (LAT1 - LAT0) : 0;
-  const fmt = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(4)}° ${v >= 0 ? pos : neg}`;
-
   return (
     <svg
-      ref={ref}
       viewBox={`0 0 ${W} ${H}`}
-      className={`w-full h-auto touch-none ${className}`}
-      onPointerMove={onMove}
-      onPointerLeave={() => setCur(null)}
+      className={`w-full h-auto ${className}`}
       role="img"
       aria-label="Topographic contour illustration"
     >
@@ -81,20 +58,6 @@ export const ContourField: React.FC<{ className?: string }> = ({ className = '' 
       {/* summits */}
       <g fill="var(--og-accent)">
         <circle cx="190" cy="200" r="3.2" /><circle cx="390" cy="130" r="3.2" />
-      </g>
-      {/* crosshair + readout */}
-      {cur && (
-        <g pointerEvents="none">
-          <line x1={cur.x} y1="0" x2={cur.x} y2={H} stroke="var(--og-accent)" strokeWidth="1" strokeDasharray="3 4" />
-          <line x1="0" y1={cur.y} x2={W} y2={cur.y} stroke="var(--og-accent)" strokeWidth="1" strokeDasharray="3 4" />
-          <circle cx={cur.x} cy={cur.y} r="4.5" fill="none" stroke="var(--og-accent)" strokeWidth="1.5" />
-        </g>
-      )}
-      <g fontFamily="JetBrains Mono, monospace" fontSize="11">
-        <rect x="12" y={H - 34} width="226" height="22" rx="5" fill="var(--og-surface)" stroke="var(--og-line-strong)" />
-        <text x="22" y={H - 19} fill={cur ? 'var(--og-fg)' : 'var(--og-fg-3)'}>
-          {cur ? `${fmt(lat, 'N', 'S')}  ${fmt(lon, 'E', 'W')}` : t.shell.heroHint}
-        </text>
       </g>
     </svg>
   );

@@ -4,14 +4,20 @@
  */
 
 import { SpatialDataset } from '../types/gis';
+import { hasGeometryCoordinates } from './geometryValidation';
 
 export type EnrichmentScriptEngine = 'arcpy' | 'sql';
 
 export type SqlDialect = 'postgresql' | 'sqlserver' | 'oracle' | 'sqlite';
 
-export type SqlGenerationMode = 'alter_only' | 'alter_and_update' | 'standalone_embedded';
+export type SqlGenerationMode = 'insert_from_source' | 'standalone_embedded' | 'alter_only' | 'alter_and_update';
 
-export type ArcpyGenerationMode = 'add_fields_only' | 'add_and_update_cursor' | 'join_field' | 'standalone_embedded';
+export type ArcpyGenerationMode =
+  | 'insert_from_source'
+  | 'standalone_embedded'
+  | 'add_fields_only'
+  | 'add_and_update_cursor'
+  | 'join_field';
 
 export type EnrichmentFieldType =
   | 'string'
@@ -44,6 +50,11 @@ export interface EnrichmentColumnSpec {
   sampleValues: string[];
 }
 
+export interface EnrichmentJoinKey {
+  sourceKey: string;
+  targetKey: string;
+}
+
 export interface EnrichmentScriptConfig {
   engine: EnrichmentScriptEngine;
   // Source & Target metadata
@@ -66,9 +77,16 @@ export interface EnrichmentScriptConfig {
   // Join & update behavior
   targetJoinKey: string;
   sourceJoinKey: string;
+  additionalJoinKeys?: EnrichmentJoinKey[];
   caseInsensitiveJoin: boolean;
   overwritePolicy: OverwritePolicy;
   embeddedRowLimit: number; // 0 = all rows
+  sourceGeometryColumn?: string;
+  targetGeometryColumn?: string;
+  targetGeometrySRID?: number;
+  targetGeometryType?: string;
+  targetFieldsKnown?: boolean;
+  knownTargetFields?: string[];
   // Columns
   columns: EnrichmentColumnSpec[];
 }
@@ -347,7 +365,7 @@ export function profileSourceColumns(
       sourceName: colName,
       targetName,
       alias: colName,
-      selected: !existsInTarget && !isSystemOid,
+      selected: existsInTarget && !isSystemOid,
       existsInTarget,
       inferredType,
       targetType: inferredType,
@@ -520,6 +538,259 @@ function buildSqlJoinExpression(
   if (dialect === 'sqlserver') return `LOWER(LTRIM(RTRIM(CAST(${ref} AS NVARCHAR(4000)))))`;
   if (dialect === 'oracle') return `LOWER(TRIM(TO_CHAR(${ref})))`;
   return `LOWER(TRIM(CAST(${ref} AS TEXT)))`;
+}
+
+function getInsertMappings(
+  config: EnrichmentScriptConfig,
+  warnings: string[]
+): { mappings: EnrichmentColumnSpec[]; keys: EnrichmentJoinKey[] } {
+  const keys: EnrichmentJoinKey[] = [];
+  for (const key of [{ sourceKey: config.sourceJoinKey, targetKey: config.targetJoinKey }, ...(config.additionalJoinKeys || [])]) {
+    const sourceKey = key.sourceKey.trim();
+    const targetKey = key.targetKey.trim();
+    if (!sourceKey || !targetKey) continue;
+    if (keys.some((existing) => existing.sourceKey.toLowerCase() === sourceKey.toLowerCase()
+      && existing.targetKey.toLowerCase() === targetKey.toLowerCase())) continue;
+    if (keys.some((existing) => existing.sourceKey.toLowerCase() === sourceKey.toLowerCase()
+      || existing.targetKey.toLowerCase() === targetKey.toLowerCase())) {
+      warnings.push(`Composite key pair "${sourceKey} -> ${targetKey}" reuses a source or target key and was ignored.`);
+      continue;
+    }
+    keys.push({ sourceKey, targetKey });
+  }
+  if (keys.length === 0) warnings.push('At least one source/target key pair is required to prevent duplicate row insertion.');
+  const knownTargetFields = new Set((config.knownTargetFields || []).map((field) => field.toLowerCase()));
+  if (config.targetFieldsKnown && knownTargetFields.size > 0) {
+    for (const key of [...keys]) {
+      if (!knownTargetFields.has(key.targetKey.toLowerCase())) {
+        warnings.push(`Target key "${key.targetKey}" is not present in the selected target schema.`);
+        keys.splice(keys.indexOf(key), 1);
+      }
+    }
+  }
+
+  const mappings = config.targetFieldsKnown === false
+    ? []
+    : config.columns.filter((column) => column.selected && column.existsInTarget && column.targetName.trim());
+  if (config.targetFieldsKnown === false) {
+    warnings.push('Target fields are unknown. Import the PostgreSQL report or provide the existing target field names before generating inserts.');
+    return { mappings, keys };
+  }
+  const ignoredSelectionCount = config.columns.filter((column) => column.selected && !column.existsInTarget).length;
+  if (ignoredSelectionCount > 0) {
+    warnings.push(`${ignoredSelectionCount} selected source field(s) do not map to existing target fields and were excluded.`);
+  }
+
+  for (const key of keys) {
+    if (!config.columns.some((column) => column.sourceName.toLowerCase() === key.sourceKey.toLowerCase())) {
+      warnings.push(`Source key "${key.sourceKey}" is not present in the source dataset.`);
+      continue;
+    }
+    if (mappings.some((column) => column.targetName.toLowerCase() === key.targetKey.toLowerCase())) continue;
+    const sourceColumn = config.columns.find((column) => column.sourceName.toLowerCase() === key.sourceKey.toLowerCase());
+    if (!sourceColumn) continue;
+    mappings.push({
+      ...sourceColumn,
+      targetName: key.targetKey,
+      selected: true,
+      existsInTarget: true,
+    });
+  }
+
+  if (mappings.length === 0) warnings.push('No existing target fields are mapped; no rows can be inserted.');
+  return { mappings, keys };
+}
+
+function isSpatialSource(config: EnrichmentScriptConfig): boolean {
+  return (config.sourceDataset.geojson?.features || [])
+    .some((feature: any) => hasGeometryCoordinates(feature.geometry));
+}
+
+function getSourceGeometryTypes(config: EnrichmentScriptConfig): string[] {
+  return Array.from(new Set(
+    (config.sourceDataset.geojson?.features || [])
+      .map((feature: any) => feature.geometry?.type)
+      .filter((type: unknown): type is string => typeof type === 'string')
+  ));
+}
+
+function getSourceSrid(config: EnrichmentScriptConfig): number | undefined {
+  const match = config.sourceDataset.detectedCRS?.code.match(/(?:EPSG:)?(\d+)$/i);
+  return match ? Number(match[1]) : undefined;
+}
+
+function buildSqlNonNullKeyCondition(
+  alias: string,
+  keys: EnrichmentJoinKey[],
+  dialect: SqlDialect
+): string {
+  return keys.map((key) => `${alias}.${quoteSqlIdent(key.sourceKey, dialect)} IS NOT NULL`).join(' AND ');
+}
+
+function buildSqlExistingKeyMatch(
+  keys: EnrichmentJoinKey[],
+  dialect: SqlDialect,
+  caseInsensitive: boolean
+): string {
+  return keys
+    .map((key) =>
+      `${buildSqlJoinExpression('tgt', key.targetKey, dialect, caseInsensitive)} = `
+      + `${buildSqlJoinExpression('src', key.sourceKey, dialect, caseInsensitive)}`
+    )
+    .join(' AND ');
+}
+
+function buildEmbeddedSqlKeyMatch(
+  keys: EnrichmentJoinKey[],
+  properties: Record<string, any>,
+  config: EnrichmentScriptConfig
+): { condition: string; valid: boolean } {
+  const dialect = config.sqlDialect;
+  let valid = true;
+  const conditions = keys.map((key) => {
+    const value = properties[key.sourceKey];
+    if (value === null || value === undefined) valid = false;
+    const keyType = config.columns.find((column) => column.sourceName === key.sourceKey)?.targetType || 'string';
+    const literal = escapeSqlValue(value, keyType, dialect);
+    let normalizedLiteral = literal;
+    if (config.caseInsensitiveJoin) {
+      if (dialect === 'sqlserver') normalizedLiteral = `LOWER(LTRIM(RTRIM(CAST(${literal} AS NVARCHAR(4000)))))`;
+      else if (dialect === 'oracle') normalizedLiteral = `LOWER(TRIM(TO_CHAR(${literal})))`;
+      else normalizedLiteral = `LOWER(TRIM(CAST(${literal} AS TEXT)))`;
+    }
+    return `${buildSqlJoinExpression('tgt', key.targetKey, dialect, config.caseInsensitiveJoin)} = ${normalizedLiteral}`;
+  });
+  return { condition: conditions.join(' AND '), valid };
+}
+
+function buildRowInsertSqlScript(config: EnrichmentScriptConfig): { code: string; warnings: string[] } {
+  const warnings: string[] = [];
+  const dialect = config.sqlDialect;
+  const { mappings, keys } = getInsertMappings(config, warnings);
+  const target = qualifySqlTable(config.targetSchema, config.targetTableName, dialect);
+  const embedded = config.sqlMode === 'standalone_embedded';
+  const source = qualifySqlTable(config.sourceSchema, config.sourceTableName, dialect);
+  const sourceIsSpatial = isSpatialSource(config);
+  const targetGeometryColumn = config.targetGeometryColumn?.trim() || '';
+  const sourceGeometryColumn = config.sourceGeometryColumn?.trim() || '';
+  const targetGeometryKnown = !config.targetFieldsKnown
+    || !config.knownTargetFields?.length
+    || config.knownTargetFields.some((field) => field.toLowerCase() === targetGeometryColumn.toLowerCase());
+  const targetGeometryType = config.targetGeometryType?.trim().toLowerCase();
+  const sourceGeometryTypes = getSourceGeometryTypes(config);
+  const geometryTypeCompatible = !targetGeometryType
+    || targetGeometryType === 'geometry'
+    || sourceGeometryTypes.every((type) => type.toLowerCase() === targetGeometryType);
+  const geometryEnabled = Boolean(targetGeometryColumn && sourceIsSpatial && targetGeometryKnown && geometryTypeCompatible);
+  const embeddedSourceSrid = embedded ? getSourceSrid(config) : null;
+  const includeEmbeddedGeometry = embedded && geometryEnabled && dialect === 'postgresql' && Boolean(embeddedSourceSrid);
+  const includeExternalGeometry = !embedded && geometryEnabled && Boolean(sourceGeometryColumn);
+  const insertMappings = mappings.filter((column) =>
+    !(includeEmbeddedGeometry || includeExternalGeometry)
+    || column.targetName.toLowerCase() !== targetGeometryColumn.toLowerCase()
+  );
+
+  if (targetGeometryColumn && !sourceIsSpatial) {
+    warnings.push('The target has a geometry field but the source dataset has no geometry; geometry will not be inserted.');
+  } else if (targetGeometryColumn && !targetGeometryKnown) {
+    warnings.push(`Target geometry field "${targetGeometryColumn}" is not present in the selected target schema; geometry will not be inserted.`);
+  } else if (targetGeometryColumn && !geometryTypeCompatible) {
+    warnings.push(`Source geometry type(s) ${sourceGeometryTypes.join(', ')} do not match target type "${config.targetGeometryType}"; geometry will not be inserted.`);
+  } else if (geometryEnabled && embedded && dialect !== 'postgresql') {
+    warnings.push(`Embedded geometry insertion is not supported for ${dialect.toUpperCase()}; use an external spatial source table or ArcPy.`);
+  } else if (geometryEnabled && embedded && !embeddedSourceSrid) {
+    warnings.push('The source CRS has no EPSG SRID; geometry was omitted instead of assigning an incorrect reference system.');
+  } else if (geometryEnabled && !embedded && !sourceGeometryColumn) {
+    warnings.push('Set the source geometry column name to include geometry from the external source table.');
+  } else if (includeExternalGeometry && dialect !== 'postgresql') {
+    warnings.push('Geometry is copied without reprojection for this SQL dialect; confirm that source and target use the same CRS.');
+  }
+
+  const insertColumns = insertMappings.map((column) => column.targetName);
+  if (includeEmbeddedGeometry || includeExternalGeometry) insertColumns.push(targetGeometryColumn);
+
+  const lines: string[] = [
+    '-- OmniGeo row insertion script',
+    `-- Source: ${config.sourceDataset.name} (${config.sourceDataset.originalFileName})`,
+    `-- Target: ${target}`,
+    '-- Inserts source rows whose configured key fields do not already exist. Existing rows are never updated.',
+    '-- This script does not add or alter target columns.',
+    `-- Key pairs: ${keys.map((key) => `${key.sourceKey} -> ${key.targetKey}`).join(', ') || '(missing)'}`,
+    '',
+  ];
+
+  if (mappings.length === 0 || keys.length === 0) {
+    lines.push('-- Configure at least one existing target-field mapping and a valid key pair before running.');
+  } else if (!embedded) {
+    const sourceAlias = dialect === 'oracle' ? 'src' : 'src';
+    const rawSourceAlias = dialect === 'oracle' ? 'rawsrc' : 'rawsrc';
+    const rowNumberAlias = quoteSqlIdent('__omnigeo_row_number', dialect);
+    const partition = keys.map((key) =>
+      buildSqlJoinExpression(rawSourceAlias, key.sourceKey, dialect, config.caseInsensitiveJoin)
+    ).join(', ');
+    const selectedFromSource = insertMappings.map((column) =>
+      `src.${quoteSqlIdent(column.sourceName, dialect)}`
+    );
+    if (includeExternalGeometry) {
+      let geometryExpression = `src.${quoteSqlIdent(sourceGeometryColumn, dialect)}`;
+      if (dialect === 'postgresql' && config.targetGeometrySRID) {
+        geometryExpression = `ST_Transform(${geometryExpression}, ${Math.trunc(config.targetGeometrySRID)})`;
+      }
+      selectedFromSource.push(geometryExpression);
+    }
+    const keyMatch = buildSqlExistingKeyMatch(keys, dialect, config.caseInsensitiveJoin);
+    const keyValid = buildSqlNonNullKeyCondition('src', keys, dialect);
+    const sourceTableAlias = dialect === 'oracle' ? source + ` ${rawSourceAlias}` : source + ` AS ${rawSourceAlias}`;
+    const targetAlias = dialect === 'oracle' ? `${target} tgt` : `${target} AS tgt`;
+    lines.push(`INSERT INTO ${target} (${insertColumns.map((column) => quoteSqlIdent(column, dialect)).join(', ')})`);
+    lines.push(`SELECT ${selectedFromSource.join(', ')}`);
+    lines.push(`FROM (`);
+    lines.push(`    SELECT ${rawSourceAlias}.*, ROW_NUMBER() OVER (PARTITION BY ${partition} ORDER BY ${partition}) AS ${rowNumberAlias}`);
+    lines.push(`    FROM ${sourceTableAlias}`);
+    lines.push(`) ${sourceAlias}`);
+    lines.push(`WHERE src.${rowNumberAlias} = 1`);
+    lines.push(`  AND ${keyValid}`);
+    lines.push(`  AND NOT EXISTS (SELECT 1 FROM ${targetAlias} WHERE ${keyMatch});`);
+  } else {
+    const features = config.sourceDataset.geojson?.features || [];
+    const maxRows = config.embeddedRowLimit > 0 ? Math.min(config.embeddedRowLimit, features.length) : features.length;
+    if (config.embeddedRowLimit > 0 && features.length > config.embeddedRowLimit) {
+      warnings.push(`Embedded source rows truncated to ${config.embeddedRowLimit} of ${features.length}. Set Row Limit to 0 to include all rows.`);
+    }
+    const sourceSrid = embeddedSourceSrid;
+    const writeGeometry = includeEmbeddedGeometry;
+    for (let index = 0; index < maxRows; index++) {
+      const feature = features[index];
+      const properties = feature?.properties || {};
+      const { condition, valid } = buildEmbeddedSqlKeyMatch(keys, properties, config);
+      if (!valid) continue;
+      const values = insertMappings.map((column) => escapeSqlValue(properties[column.sourceName], column.targetType, dialect));
+      if (writeGeometry) {
+        const geometry = feature?.geometry
+          ? escapeSqlValue(JSON.stringify(feature.geometry), 'string', dialect)
+          : 'NULL';
+        const sourceGeometry = geometry === 'NULL'
+          ? 'NULL'
+          : `ST_SetSRID(ST_GeomFromGeoJSON(${geometry}), ${sourceSrid})`;
+        values.push(
+          config.targetGeometrySRID && config.targetGeometrySRID !== sourceSrid
+            ? `ST_Transform(${sourceGeometry}, ${Math.trunc(config.targetGeometrySRID)})`
+            : sourceGeometry
+        );
+      }
+      lines.push(`INSERT INTO ${target} (${insertColumns.map((column) => quoteSqlIdent(column, dialect)).join(', ')})`);
+      lines.push(`SELECT ${values.join(', ')}${dialect === 'oracle' ? ' FROM DUAL' : ''}`);
+      lines.push(`WHERE NOT EXISTS (SELECT 1 FROM ${dialect === 'oracle' ? `${target} tgt` : `${target} AS tgt`} WHERE ${condition});`);
+      lines.push('');
+    }
+    if (maxRows === 0) warnings.push('The source dataset contains no rows to insert.');
+  }
+
+  if (config.sqlWrapTransaction && dialect !== 'oracle') {
+    lines.unshift(dialect === 'sqlserver' ? 'BEGIN TRANSACTION;' : 'BEGIN;');
+    lines.push('COMMIT;');
+  }
+  return { code: lines.join('\n'), warnings };
 }
 
 function buildSqlScript(config: EnrichmentScriptConfig): { code: string; warnings: string[] } {
@@ -835,6 +1106,233 @@ function pyLiteral(raw: any, type: EnrichmentFieldType): string {
   return pyString(typeof raw === 'object' ? JSON.stringify(raw) : String(raw));
 }
 
+function geometryToWkt(geometry: any): string | null {
+  if (!geometry?.type || !geometry.coordinates) return null;
+  const coordinate = (point: number[]) => point.map((value) => Number(value)).join(' ');
+  const line = (points: number[][]) => `(${points.map(coordinate).join(', ')})`;
+  switch (geometry.type) {
+    case 'Point':
+      return `POINT (${coordinate(geometry.coordinates)})`;
+    case 'MultiPoint':
+      return `MULTIPOINT (${geometry.coordinates.map((point: number[]) => `(${coordinate(point)})`).join(', ')})`;
+    case 'LineString':
+      return `LINESTRING ${line(geometry.coordinates)}`;
+    case 'MultiLineString':
+      return `MULTILINESTRING (${geometry.coordinates.map(line).join(', ')})`;
+    case 'Polygon':
+      return `POLYGON (${geometry.coordinates.map(line).join(', ')})`;
+    case 'MultiPolygon':
+      return `MULTIPOLYGON (${geometry.coordinates.map((polygon: number[][][]) => `(${polygon.map(line).join(', ')})`).join(', ')})`;
+    default:
+      return null;
+  }
+}
+
+function buildRowInsertArcpyScript(config: EnrichmentScriptConfig): { code: string; warnings: string[] } {
+  const warnings: string[] = [];
+  const { mappings, keys } = getInsertMappings(config, warnings);
+  const embedded = config.arcpyMode === 'standalone_embedded';
+  const sourceSpatial = isSpatialSource(config);
+  const sourcePath = config.arcpySourcePath.trim()
+    || `C:\\GIS\\Import\\${config.sourceDataset.originalFileName}`;
+  const targetPath = config.arcpyTargetPath.trim()
+    || `C:\\GIS\\TargetDatabase.gdb\\${config.targetTableName || 'target_table'}`;
+  const features = config.sourceDataset.geojson?.features || [];
+  const maxRows = embedded && config.embeddedRowLimit > 0
+    ? Math.min(config.embeddedRowLimit, features.length)
+    : features.length;
+
+  if (embedded && config.embeddedRowLimit > 0 && features.length > config.embeddedRowLimit) {
+    warnings.push(`Embedded source rows truncated to ${config.embeddedRowLimit} of ${features.length}. Set Row Limit to 0 to include all rows.`);
+  }
+
+  const sourceFields = Array.from(new Set([
+    ...keys.map((key) => key.sourceKey),
+    ...mappings.map((column) => column.sourceName),
+    ...(sourceSpatial && !embedded ? ['SHAPE@'] : []),
+  ]));
+  const sourceSrid = getSourceSrid(config);
+  const sourceWkt = config.sourceDataset.detectedCRS?.wkt || '';
+  const arcpyShapeTypeMap: Record<string, string> = {
+    Point: 'Point',
+    MultiPoint: 'Multipoint',
+    LineString: 'Polyline',
+    MultiLineString: 'Polyline',
+    Polygon: 'Polygon',
+    MultiPolygon: 'Polygon',
+  };
+  const sourceShapeTypes = Array.from(new Set(
+    getSourceGeometryTypes(config).map((type) => arcpyShapeTypeMap[type] || 'Geometry')
+  ));
+  const logFn = config.arcpyAddMessages ? 'arcpy.AddMessage' : 'print';
+  let embeddedSourceRows: string[] = [];
+  let lines: string[] = [
+    '# -*- coding: utf-8 -*-',
+    '"""OmniGeo: insert only source rows with keys absent from the target."""',
+    'import arcpy',
+    'import os',
+    'import json',
+    '',
+    `TARGET_TABLE = ${pyRawPath(targetPath)}`,
+    `SOURCE_TABLE = ${pyRawPath(sourcePath)}`,
+    `CASE_INSENSITIVE_JOIN = ${config.caseInsensitiveJoin ? 'True' : 'False'}`,
+    `SOURCE_HAS_GEOMETRY = ${sourceSpatial ? 'True' : 'False'}`,
+    `SOURCE_SHAPE_TYPES = ${JSON.stringify(sourceShapeTypes)}`,
+    `SOURCE_CRS_CODE = ${sourceSrid || 'None'}`,
+    `SOURCE_CRS_WKT = ${pyString(sourceWkt)}`,
+    `SOURCE_JOIN_KEYS = ${JSON.stringify(keys.map((key) => key.sourceKey))}`,
+    `TARGET_JOIN_KEYS = ${JSON.stringify(keys.map((key) => key.targetKey))}`,
+    `INSERT_FIELDS = ${JSON.stringify(mappings.map((column) => column.targetName))}`,
+    '',
+    'def log(message):',
+    `    ${logFn}(message)`,
+    '',
+    'def normalize_key(value):',
+    '    if value is None:',
+    '        return None',
+    '    text = str(value).strip()',
+    '    if not text:',
+    '        return None',
+    '    return text.lower() if CASE_INSENSITIVE_JOIN else text',
+    '',
+    'def normalize_key_tuple(values):',
+    '    key = tuple(normalize_key(value) for value in values)',
+    '    return None if any(value is None for value in key) else key',
+    '',
+    'def source_spatial_reference():',
+    '    if SOURCE_CRS_WKT:',
+    '        spatial_reference = arcpy.SpatialReference()',
+    '        spatial_reference.loadFromString(SOURCE_CRS_WKT)',
+    '        return spatial_reference',
+    '    if SOURCE_CRS_CODE:',
+    '        return arcpy.SpatialReference(SOURCE_CRS_CODE)',
+    '    return None',
+    '',
+    'def main():',
+    '    if not arcpy.Exists(TARGET_TABLE):',
+    '        raise FileNotFoundError(f"Target table not found: {TARGET_TABLE}")',
+    '    if not TARGET_JOIN_KEYS or not INSERT_FIELDS:',
+    '        raise ValueError("Configure at least one key pair and one target field before running.")',
+    '    target_description = arcpy.Describe(TARGET_TABLE)',
+    '    target_has_geometry = getattr(target_description, "shapeType", "None") not in (None, "", "None")',
+    '    if target_has_geometry and SOURCE_HAS_GEOMETRY:',
+    '        target_shape_type = str(target_description.shapeType).lower()',
+    '        if any(shape_type.lower() != target_shape_type for shape_type in SOURCE_SHAPE_TYPES):',
+    '            raise ValueError("Source and target geometry types do not match; geometry insertion was stopped.")',
+    '    if target_has_geometry and not SOURCE_HAS_GEOMETRY:',
+    '        raise ValueError("The target is spatial but the source rows have no geometry to insert.")',
+    '    insert_fields = INSERT_FIELDS + (["SHAPE@"] if target_has_geometry and SOURCE_HAS_GEOMETRY else [])',
+    '    available_fields = {field.name.lower() for field in arcpy.ListFields(TARGET_TABLE)}',
+    '    required_fields = [field for field in INSERT_FIELDS + TARGET_JOIN_KEYS if field.lower() not in available_fields]',
+    '    if required_fields:',
+    '        raise ValueError("Target fields do not exist: " + ", ".join(required_fields))',
+    '    existing_keys = set()',
+    '    with arcpy.da.SearchCursor(TARGET_TABLE, TARGET_JOIN_KEYS) as cursor:',
+    '        for row in cursor:',
+    '            key = normalize_key_tuple(row)',
+    '            if key is not None:',
+    '                existing_keys.add(key)',
+    '    inserted = 0',
+    '    skipped = 0',
+  ];
+
+  if (embedded) {
+    embeddedSourceRows = [];
+    for (let index = 0; index < maxRows; index++) {
+      const feature = features[index];
+      const properties = feature?.properties || {};
+      const keyValues = keys.map((key) => pyLiteral(properties[key.sourceKey], config.columns.find((column) => column.sourceName === key.sourceKey)?.targetType || 'string'));
+      if (keyValues.some((value) => value === 'None')) continue;
+      const values = mappings.map((column) => pyLiteral(properties[column.sourceName], column.targetType));
+      let geometryWkt: string | null = null;
+      if (sourceSpatial) {
+        geometryWkt = geometryToWkt(feature?.geometry);
+        if (feature?.geometry && !geometryWkt) {
+          warnings.push(`Embedded geometry type "${feature.geometry.type}" is not supported and will be skipped.`);
+        }
+      }
+      embeddedSourceRows.push(`    (${[...keyValues, ...values, ...(sourceSpatial ? [pyString(geometryWkt || '')] : [])].join(', ')}${keys.length + values.length + (sourceSpatial ? 1 : 0) === 1 ? ',' : ''}),`);
+    }
+
+    lines.push('    source_sr = source_spatial_reference() if SOURCE_HAS_GEOMETRY else None');
+    lines.push('    if target_has_geometry and SOURCE_HAS_GEOMETRY and source_sr is None:');
+    lines.push('        raise ValueError("The source CRS is unknown; geometry cannot be safely inserted into the spatial target.")');
+    lines.push('    rows = SOURCE_ROWS');
+    lines.push('    with arcpy.da.InsertCursor(TARGET_TABLE, insert_fields) as insert_cursor:');
+    lines.push('        for row in rows:');
+    lines.push(`            key = normalize_key_tuple(row[:${keys.length}])`);
+    lines.push('            if key is None or key in existing_keys:');
+    lines.push('                skipped += 1');
+    lines.push('                continue');
+    lines.push(`            values = list(row[${keys.length}:${keys.length + mappings.length}])`);
+    if (sourceSpatial) {
+      lines.push(`            geometry_wkt = row[${keys.length + mappings.length}]`);
+      lines.push('            if target_has_geometry:');
+      lines.push('                if not geometry_wkt:');
+      lines.push('                    skipped += 1');
+      lines.push('                    continue');
+      lines.push('                geometry = arcpy.FromWKT(geometry_wkt, source_sr)');
+      lines.push('                target_sr = target_description.spatialReference');
+      lines.push('                if target_sr and (geometry.spatialReference.factoryCode != target_sr.factoryCode or geometry.spatialReference.name != target_sr.name):');
+      lines.push('                    geometry = geometry.projectAs(target_sr)');
+      lines.push('                values.append(geometry)');
+    }
+    lines.push('            insert_cursor.insertRow(values)');
+    lines.push('            existing_keys.add(key)');
+    lines.push('            inserted += 1');
+    lines.push('');
+  } else {
+    lines.push(`    source_fields = ${JSON.stringify(sourceFields)}`);
+    lines.push('    field_indexes = {field: index for index, field in enumerate(source_fields)}');
+    lines.push('    if SOURCE_TABLE.lower().endswith((".xlsx", ".xls")):');
+    lines.push('        source_table = os.path.join("in_memory", "omnigeo_source")');
+    lines.push('        arcpy.conversion.ExcelToTable(SOURCE_TABLE, source_table)');
+    lines.push('    else:');
+    lines.push('        source_table = SOURCE_TABLE');
+    lines.push('    with arcpy.da.InsertCursor(TARGET_TABLE, insert_fields) as insert_cursor:');
+    lines.push('        with arcpy.da.SearchCursor(source_table, source_fields) as source_cursor:');
+    lines.push('            for source_row in source_cursor:');
+    lines.push('                key_values = [source_row[field_indexes[field]] for field in SOURCE_JOIN_KEYS]');
+    lines.push('                key = normalize_key_tuple(key_values)');
+    lines.push('                if key is None or key in existing_keys:');
+    lines.push('                    skipped += 1');
+    lines.push('                    continue');
+    lines.push('                values = [source_row[field_indexes[field]] for field in ' + JSON.stringify(mappings.map((column) => column.sourceName)) + ']');
+    lines.push('                if target_has_geometry and SOURCE_HAS_GEOMETRY:');
+    lines.push('                    geometry = source_row[field_indexes["SHAPE@"]]');
+    lines.push('                    if geometry is None:');
+    lines.push('                        skipped += 1');
+    lines.push('                        continue');
+    lines.push('                    target_sr = target_description.spatialReference');
+    lines.push('                    source_sr = geometry.spatialReference');
+    lines.push('                    if target_sr and source_sr and (source_sr.factoryCode != target_sr.factoryCode or source_sr.name != target_sr.name):');
+    lines.push('                        geometry = geometry.projectAs(target_sr)');
+    lines.push('                    values.append(geometry)');
+    lines.push('                insert_cursor.insertRow(values)');
+    lines.push('                existing_keys.add(key)');
+    lines.push('                inserted += 1');
+  }
+
+  if (embedded) {
+    const mainFunctionIndex = lines.indexOf('def main():');
+    lines = [
+      ...lines.slice(0, mainFunctionIndex),
+      'SOURCE_ROWS = [',
+      ...embeddedSourceRows,
+      ']',
+      '',
+      ...lines.slice(mainFunctionIndex),
+    ];
+  }
+
+  lines.push('    log(f"Inserted {inserted} new row(s); skipped {skipped} row(s) with missing or existing keys/geometry.")');
+  lines.push('');
+  lines.push('if __name__ == "__main__":');
+  lines.push('    main()');
+
+  return { code: lines.join('\n'), warnings };
+}
+
 function buildArcpyScript(config: EnrichmentScriptConfig): { code: string; warnings: string[] } {
   const warnings: string[] = [];
   const selectedCols = config.columns.filter((c) => c.selected);
@@ -1114,38 +1612,36 @@ function buildArcpyScript(config: EnrichmentScriptConfig): { code: string; warni
 }
 
 /**
- * Main entrypoint: generates an ArcPy (.py) or SQL (.sql) schema evolution & enrichment script.
+ * Main entrypoint: generates an ArcPy (.py) or SQL (.sql) row-insertion script.
  */
 export function generateEnrichmentScript(config: EnrichmentScriptConfig): GeneratedScriptResult {
   const selectedCols = config.columns.filter((c) => c.selected);
-  const newCols = selectedCols.filter((c) => !c.existsInTarget);
-  const existingCols = selectedCols.filter((c) => c.existsInTarget);
 
   const cleanTarget = sanitizeSqlName(config.targetTableName || 'target_table').toLowerCase();
   const cleanSource = sanitizeSqlName(config.sourceDataset.name || 'source').toLowerCase();
 
   if (config.engine === 'arcpy') {
-    const { code, warnings } = buildArcpyScript(config);
+    const { code, warnings } = buildRowInsertArcpyScript(config);
     return {
       code,
       fileExtension: 'py',
-      suggestedFileName: `enrich_${cleanTarget}_from_${cleanSource}_arcpy.py`,
-      selectedColumnsCount: selectedCols.length,
-      newColumnsCount: newCols.length,
-      existingColumnsCount: existingCols.length,
+      suggestedFileName: `insert_${cleanTarget}_from_${cleanSource}_arcpy.py`,
+      selectedColumnsCount: selectedCols.filter((column) => column.existsInTarget).length,
+      newColumnsCount: 0,
+      existingColumnsCount: selectedCols.filter((column) => column.existsInTarget).length,
       lineCount: code.split('\n').length,
       warnings,
     };
   }
 
-  const { code, warnings } = buildSqlScript(config);
+  const { code, warnings } = buildRowInsertSqlScript(config);
   return {
     code,
     fileExtension: 'sql',
-    suggestedFileName: `enrich_${cleanTarget}_from_${cleanSource}_${config.sqlDialect}.sql`,
-    selectedColumnsCount: selectedCols.length,
-    newColumnsCount: newCols.length,
-    existingColumnsCount: existingCols.length,
+    suggestedFileName: `insert_${cleanTarget}_from_${cleanSource}_${config.sqlDialect}.sql`,
+    selectedColumnsCount: selectedCols.filter((column) => column.existsInTarget).length,
+    newColumnsCount: 0,
+    existingColumnsCount: selectedCols.filter((column) => column.existsInTarget).length,
     lineCount: code.split('\n').length,
     warnings,
   };

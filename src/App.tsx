@@ -40,10 +40,15 @@ import { DataCleaningAuditModal } from './components/DataCleaningAuditModal';
 import { DatasetHistoryModal } from './components/DatasetHistoryModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
 import { DiscoveredGdbRelationship, exportDatasetsToFileGdbZip } from './core/fileGdbEngine';
+import type { PostgresDatabaseSchema } from './core/postgresReportEngine';
 import { generateAutoHarmonizerRules, applySchemaHarmonization } from './core/schemaHarmonizer';
 import { createMultiLayerGeoPackage, generateQgisProjectXml, bundleConsolidatedHandoff } from './core/multiLayerGpkg';
 import { generateQAQCReportData } from './core/auditCertificate';
-import { appendSurfaceColumnToDataset, SurfaceUnit } from './core/spatialAnalytics';
+import {
+  appendCoordinateAndLengthColumnsToDataset,
+  appendSurfaceColumnToDataset,
+  SurfaceUnit,
+} from './core/spatialAnalytics';
 import { LicenseStatus, fetchLicenseStatus, isElectronDesktopRuntime } from './core/licenseClient';
 import { useTheme } from './core/theme';
 import { getCRSByCode } from './core/crsDefinitions';
@@ -101,7 +106,9 @@ export default function App() {
   const [workspaceStorageError, setWorkspaceStorageError] = useState<string | null>(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(null);
   const [historyDatasetId, setHistoryDatasetId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>('craft');
+  const [activeTab, setActiveTab] = useState<NavTab>('workspace');
+  const [craftSidebarOpen, setCraftSidebarOpen] = useState(false);
+  const [postgresSchema, setPostgresSchema] = useState<PostgresDatabaseSchema | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -342,6 +349,24 @@ export default function App() {
     if (!target) return;
     const { updatedDataset } = appendSurfaceColumnToDataset(target, unit);
     updateDatasets(prev => prev.map(d => d.id === updatedDataset.id ? updatedDataset : d), 'Surface calculation');
+  };
+
+  const handleAddGeometryMetrics = (): { success: boolean; error?: string } => {
+    const target = datasets.find(d => d.id === selectedDatasetId) || datasets[0];
+    if (!target) return { success: false };
+
+    try {
+      const result = appendCoordinateAndLengthColumnsToDataset(target);
+      if (!result) return { success: false };
+      updateDatasets(
+        prev => prev.map(d => d.id === result.updatedDataset.id ? result.updatedDataset : d),
+        'Geometry attribute calculation'
+      );
+      return { success: true };
+    } catch (error) {
+      console.error('Geometry attribute calculation failed:', error);
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
   };
 
   // Synchronize preset selection
@@ -797,32 +822,8 @@ export default function App() {
 
       {/* Main Work Area Views */}
       <main className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
-        {activeTab === 'craft' && (
-          <CraftStudio
-            datasets={datasets}
-            selectedDataset={selectedDataset}
-            onSelectDataset={(d) => setSelectedDatasetId(d.id)}
-            setActiveTab={setActiveTab}
-            settings={settings}
-            setSettings={setSettings}
-            consolidationSettings={consolidationSettings}
-            setConsolidationSettings={setConsolidationSettings}
-            onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
-            onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
-            onOpenAuditCertificate={() => setIsCertificateOpen(true)}
-            onOpenPythonModal={() => setIsPythonModalOpen(true)}
-            onCalculateSurfaces={handleCalculateSurfaces}
-            onOpenAggregationModal={() => setIsAggregationModalOpen(true)}
-            onStartBatch={handleStartBatch}
-            hasCertificate={!!qaqcReport}
-            onOpenConcatenationModal={() => handleOpenConcatenationModal()}
-            onOpenPostgisModal={() => handleOpenPostgisModal()}
-            onOpenJoinModal={() => handleOpenJoinModal()}
-            onOpenPostgresReport={() => handleOpenPostgresReport()}
-          />
-        )}
-
-        {activeTab === 'workspace' && (
+        {(activeTab === 'workspace' || activeTab === 'craft') && (
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <BatchWorkspace
             datasets={datasets}
             setDatasets={setDatasets}
@@ -849,7 +850,37 @@ export default function App() {
             onOpenScriptStudio={handleOpenScriptStudio}
             onOpenDatasetHistory={handleOpenDatasetHistory}
             onOpenTargetCRS={() => setIsCRSModalOpen(true)}
+            craftSidebarOpen={craftSidebarOpen}
+            onToggleCraftSidebar={() => setCraftSidebarOpen((open) => !open)}
           />
+          {craftSidebarOpen && (
+            <CraftStudio
+              layout="compact"
+              onClose={() => setCraftSidebarOpen(false)}
+              datasets={datasets}
+              selectedDataset={selectedDataset}
+              onSelectDataset={(dataset) => setSelectedDatasetId(dataset.id)}
+              setActiveTab={setActiveTab}
+              settings={settings}
+              setSettings={setSettings}
+              consolidationSettings={consolidationSettings}
+              setConsolidationSettings={setConsolidationSettings}
+              onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
+              onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
+              onOpenAuditCertificate={() => setIsCertificateOpen(true)}
+              onOpenPythonModal={() => setIsPythonModalOpen(true)}
+              onCalculateSurfaces={handleCalculateSurfaces}
+              onAddGeometryMetrics={handleAddGeometryMetrics}
+              onOpenAggregationModal={() => setIsAggregationModalOpen(true)}
+              onStartBatch={handleStartBatch}
+              hasCertificate={!!qaqcReport}
+              onOpenConcatenationModal={() => handleOpenConcatenationModal()}
+              onOpenPostgisModal={() => handleOpenPostgisModal()}
+              onOpenJoinModal={() => handleOpenJoinModal()}
+              onOpenPostgresReport={() => handleOpenPostgresReport()}
+            />
+          )}
+          </div>
         )}
 
         {activeTab === 'map' && (
@@ -887,12 +918,21 @@ export default function App() {
             datasets={datasets}
             initialSourceDatasetId={scriptStudioSourceId}
             onGoToWorkspace={() => setActiveTab('workspace')}
+            postgresSchema={postgresSchema}
+            onOpenPostgresReport={() => handleOpenPostgresReport()}
           />
         )}
 
         {activeTab === 'showcase' && (
           <ShowcaseWebsite
-            onLaunchWorkbench={(tab) => setActiveTab(tab || 'craft')}
+            onLaunchWorkbench={(tab) => {
+              if (tab === 'craft') {
+                setCraftSidebarOpen(true);
+                setActiveTab('workspace');
+              } else {
+                setActiveTab(tab || 'workspace');
+              }
+            }}
             onOpenConcatenation={() => handleOpenConcatenationModal()}
             onOpenPostgis={() => handleOpenPostgisModal()}
             onOpenDoctor={() => setIsDoctorOpen(true)}
@@ -1006,6 +1046,7 @@ export default function App() {
         onClose={() => setIsPostgresReportOpen(false)}
         datasets={datasets}
         definedRelationships={definedRelationships}
+        onSchemaImported={setPostgresSchema}
         onOpenRelationshipMapper={() => {
           setIsPostgresReportOpen(false);
           setIsRelationshipMapperOpen(true);

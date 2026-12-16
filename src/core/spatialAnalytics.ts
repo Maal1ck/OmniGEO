@@ -4,6 +4,7 @@
  */
 
 import { SpatialDataset, AttributeField } from '../types/gis';
+import { reprojectCoordinate } from './crsEngine';
 
 export type SurfaceUnit = 'm2' | 'ha' | 'km2' | 'acres';
 export type LengthUnit = 'm' | 'km';
@@ -51,16 +52,22 @@ export function calculateSphericalRingArea(ring: number[][]): number {
 /**
  * Calculates the total area of a Polygon or MultiPolygon geometry in square meters.
  */
-export function calculateGeometryArea(geometry: any): number {
+export function calculateGeometryArea(geometry: any, sourceCRS = 'EPSG:4326'): number {
   if (!geometry) return 0;
   const { type, coordinates } = geometry;
+  const toWgs84 = (ring: number[][]): number[][] =>
+    ring.map((coordinate) =>
+      sourceCRS === 'EPSG:4326'
+        ? coordinate
+        : reprojectCoordinate(coordinate as [number, number, ...number[]], sourceCRS, 'EPSG:4326')
+    );
 
   if (type === 'Polygon') {
     if (!coordinates || coordinates.length === 0) return 0;
     // Exterior ring minus interior holes
-    let area = calculateSphericalRingArea(coordinates[0]);
+    let area = calculateSphericalRingArea(toWgs84(coordinates[0]));
     for (let i = 1; i < coordinates.length; i++) {
-      area -= calculateSphericalRingArea(coordinates[i]);
+      area -= calculateSphericalRingArea(toWgs84(coordinates[i]));
     }
     return Math.max(0, area);
   }
@@ -70,9 +77,9 @@ export function calculateGeometryArea(geometry: any): number {
     let total = 0;
     for (const polygon of coordinates) {
       if (!polygon || polygon.length === 0) continue;
-      let polyArea = calculateSphericalRingArea(polygon[0]);
+      let polyArea = calculateSphericalRingArea(toWgs84(polygon[0]));
       for (let i = 1; i < polygon.length; i++) {
-        polyArea -= calculateSphericalRingArea(polygon[i]);
+        polyArea -= calculateSphericalRingArea(toWgs84(polygon[i]));
       }
       total += Math.max(0, polyArea);
     }
@@ -83,14 +90,21 @@ export function calculateGeometryArea(geometry: any): number {
 }
 
 /**
- * Calculates the geodesic length of a LineString in meters.
+ * Calculates the geodesic length or polygon perimeter in meters.
  */
-export function calculateGeometryLength(geometry: any): number {
+export function calculateGeometryLength(geometry: any, sourceCRS = 'EPSG:4326'): number {
   if (!geometry) return 0;
   const { type, coordinates } = geometry;
   const RADIUS = 6378137.0;
 
-  const haversineDistance = (p1: number[], p2: number[]): number => {
+  const toWgs84 = (coordinate: number[]): number[] =>
+    sourceCRS === 'EPSG:4326'
+      ? coordinate
+      : reprojectCoordinate(coordinate as [number, number, ...number[]], sourceCRS, 'EPSG:4326');
+
+  const haversineDistance = (sourceP1: number[], sourceP2: number[]): number => {
+    const p1 = toWgs84(sourceP1);
+    const p2 = toWgs84(sourceP2);
     const lat1 = (p1[1] * Math.PI) / 180;
     const lat2 = (p2[1] * Math.PI) / 180;
     const dLat = lat2 - lat1;
@@ -102,27 +116,38 @@ export function calculateGeometryLength(geometry: any): number {
     return RADIUS * c;
   };
 
-  if (type === 'LineString') {
-    if (!coordinates || coordinates.length < 2) return 0;
+  const lineLength = (line: number[][], closeRing = false): number => {
+    if (!line || line.length < 2) return 0;
     let dist = 0;
-    for (let i = 0; i < coordinates.length - 1; i++) {
-      dist += haversineDistance(coordinates[i], coordinates[i + 1]);
+    for (let i = 0; i < line.length - 1; i++) {
+      dist += haversineDistance(line[i], line[i + 1]);
+    }
+    if (closeRing) {
+      const first = line[0];
+      const last = line[line.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) dist += haversineDistance(last, first);
     }
     return dist;
   }
 
-  if (type === 'MultiLineString') {
-    if (!coordinates) return 0;
-    let total = 0;
-    for (const line of coordinates) {
-      for (let i = 0; i < line.length - 1; i++) {
-        total += haversineDistance(line[i], line[i + 1]);
-      }
-    }
-    return total;
-  }
+  const polygonPerimeter = (polygon: number[][][]): number =>
+    polygon.reduce((total, ring) => total + lineLength(ring, true), 0);
 
-  return 0;
+  switch (type) {
+    case 'LineString':
+      return lineLength(coordinates);
+    case 'MultiLineString':
+      return (coordinates || []).reduce((total: number, line: number[][]) => total + lineLength(line), 0);
+    case 'Polygon':
+      return polygonPerimeter(coordinates || []);
+    case 'MultiPolygon':
+      return (coordinates || []).reduce(
+        (total: number, polygon: number[][][]) => total + polygonPerimeter(polygon),
+        0
+      );
+    default:
+      return 0;
+  }
 }
 
 /**
@@ -150,6 +175,7 @@ export function appendSurfaceColumnToDataset(
   // Clone geojson
   const geojsonCopy = JSON.parse(JSON.stringify(dataset.geojson));
   const features = geojsonCopy.features || (geojsonCopy.type === 'Feature' ? [geojsonCopy] : []);
+  const sourceCRS = dataset.detectedCRS?.code || 'EPSG:4326';
 
   const sampleValues: number[] = [];
 
@@ -158,7 +184,7 @@ export function appendSurfaceColumnToDataset(
 
     let val = 0;
     if (isPolygon) {
-      const areaM2 = calculateGeometryArea(feature.geometry);
+      const areaM2 = calculateGeometryArea(feature.geometry, sourceCRS);
       switch (unit) {
         case 'm2':
           val = Math.round(areaM2 * 100) / 100;
@@ -174,11 +200,12 @@ export function appendSurfaceColumnToDataset(
           break;
       }
     } else if (isLine) {
-      const lengthM = calculateGeometryLength(feature.geometry);
+      const lengthM = calculateGeometryLength(feature.geometry, sourceCRS);
       val = Math.round((lengthM / 1000) * 1000) / 1000; // km
     } else {
       // Point: store latitude
-      val = feature.geometry?.coordinates?.[1] ? Math.round(feature.geometry.coordinates[1] * 10000) / 10000 : 0;
+      const latitude = feature.geometry?.coordinates?.[1];
+      val = Number.isFinite(latitude) ? Math.round(latitude * 10000) / 10000 : 0;
     }
 
     feature.properties[colName] = val;
@@ -210,6 +237,67 @@ export function appendSurfaceColumnToDataset(
   return {
     updatedDataset,
     addedColumn: colName,
+    count: features.length,
+  };
+}
+
+export function appendCoordinateAndLengthColumnsToDataset(
+  dataset: SpatialDataset
+): { updatedDataset: SpatialDataset; addedColumns: string[]; count: number } | null {
+  const geojsonCopy = JSON.parse(JSON.stringify(dataset.geojson));
+  const features = geojsonCopy.features || (geojsonCopy.type === 'Feature' ? [geojsonCopy] : []);
+  const hasPoint = features.some((feature: any) => feature.geometry?.type === 'Point');
+  const hasLengthGeometry = features.some((feature: any) =>
+    ['LineString', 'MultiLineString', 'Polygon', 'MultiPolygon'].includes(feature.geometry?.type)
+  );
+  if (!hasPoint && !hasLengthGeometry) return null;
+
+  const sourceCRS = dataset.detectedCRS?.code || 'EPSG:4326';
+  const addedColumns: string[] = [];
+  const sampleValues: Record<string, (number | null)[]> = {};
+
+  if (hasPoint) {
+    addedColumns.push('x_coord', 'y_coord');
+    sampleValues.x_coord = [];
+    sampleValues.y_coord = [];
+  }
+  if (hasLengthGeometry) {
+    addedColumns.push('length_m');
+    sampleValues.length_m = [];
+  }
+
+  features.forEach((feature: any) => {
+    if (!feature.properties) feature.properties = {};
+    const geometry = feature.geometry;
+    if (hasPoint) {
+      const coordinates = geometry?.type === 'Point' ? geometry.coordinates : null;
+      const x = Number.isFinite(coordinates?.[0]) ? coordinates[0] : null;
+      const y = Number.isFinite(coordinates?.[1]) ? coordinates[1] : null;
+      feature.properties.x_coord = x;
+      feature.properties.y_coord = y;
+      if (sampleValues.x_coord.length < 5) sampleValues.x_coord.push(x);
+      if (sampleValues.y_coord.length < 5) sampleValues.y_coord.push(y);
+    }
+    if (hasLengthGeometry) {
+      const length = ['LineString', 'MultiLineString', 'Polygon', 'MultiPolygon'].includes(geometry?.type)
+        ? Math.round(calculateGeometryLength(geometry, sourceCRS) * 100) / 100
+        : null;
+      feature.properties.length_m = length;
+      if (sampleValues.length_m.length < 5) sampleValues.length_m.push(length);
+    }
+  });
+
+  let updatedFields: AttributeField[] = [...dataset.fields];
+  for (const name of addedColumns) {
+    const field: AttributeField = { name, type: 'number', sampleValues: sampleValues[name] };
+    const existingIndex = updatedFields.findIndex((existing) => existing.name.toLowerCase() === name);
+    if (existingIndex >= 0) updatedFields[existingIndex] = field;
+    else updatedFields.push(field);
+  }
+
+  return {
+    updatedDataset: { ...dataset, geojson: geojsonCopy, fields: updatedFields },
+    addedColumns,
     count: features.length,
   };
 }

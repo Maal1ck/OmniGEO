@@ -128,8 +128,11 @@ export async function createGeoPackageFile(
   const stmt = db.prepare(insertSql);
 
   try {
-    for (const feature of features) {
+    for (const [index, feature] of features.entries()) {
       const geomBlob = encodeGeoPackageGeometry(feature?.geometry, srsId);
+      if (feature?.geometry && !geomBlob) {
+        throw new Error(`GeoPackage export could not encode feature ${index + 1}'s geometry.`);
+      }
       const values: (string | number | Uint8Array | null)[] = [geomBlob];
       const properties = feature?.properties || {};
       for (const column of columns) {

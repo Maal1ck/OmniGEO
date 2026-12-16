@@ -7,6 +7,7 @@ export function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlPromise) {
     sqlPromise = initSqlJs({
       locateFile: () => sqlWasmUrl,
+      useOldExtensionFunctions: false,
     });
   }
   return sqlPromise;

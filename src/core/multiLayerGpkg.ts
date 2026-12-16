@@ -137,8 +137,11 @@ export async function createMultiLayerGeoPackage(
     const stmt = db.prepare(insertSql);
 
     try {
-      for (const feature of features) {
+      for (const [featureIndex, feature] of features.entries()) {
         const geomBlob = encodeGeoPackageGeometry(feature?.geometry, layerSrsId);
+        if (feature?.geometry && !geomBlob) {
+          throw new Error(`GeoPackage export could not encode feature ${featureIndex + 1}'s geometry in "${sanitizedLayer}".`);
+        }
         const values: (string | number | Uint8Array | null)[] = [geomBlob];
         const properties = feature?.properties || {};
         for (const column of columns) {

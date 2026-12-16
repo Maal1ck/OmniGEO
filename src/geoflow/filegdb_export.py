@@ -86,8 +86,11 @@ def _to_frame(layer: dict[str, Any], layer_name: str) -> pd.DataFrame:
     ]
 
     frame = pd.DataFrame(rows)
-    if layer.get("isNonSpatial"):
+    has_geometry = any(geometry is not None and not geometry.is_empty for geometry in geometries)
+    if not has_geometry and layer.get("isNonSpatial"):
         return frame
+    if not has_geometry:
+        raise ValueError(f'Layer "{layer_name}" is marked spatial but has no valid geometry to export.')
 
     return gpd.GeoDataFrame(
         frame,

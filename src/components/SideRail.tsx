@@ -5,7 +5,6 @@
 
 import React, { useEffect, useState } from 'react';
 import {
-  Sparkles,
   Layers,
   Map as MapIcon,
   Activity,
@@ -92,7 +91,7 @@ export const SideRail: React.FC<SideRailProps> = ({ activeTab, setActiveTab, met
       {/* Brand */}
       <button
         type="button"
-        onClick={() => setActiveTab('craft')}
+        onClick={() => setActiveTab('workspace')}
         title="OmniGeo by Maodo"
         className={`flex items-center gap-3 h-[60px] shrink-0 border-b border-[var(--og-line)] text-start ${collapsed ? 'justify-center px-0' : 'px-4'}`}
       >
@@ -106,20 +105,6 @@ export const SideRail: React.FC<SideRailProps> = ({ activeTab, setActiveTab, met
       </button>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Primary">
-        {/* Studio */}
-        <button
-          type="button"
-          className="og-rail-item"
-          aria-current={activeTab === 'craft' ? 'page' : undefined}
-          onClick={() => setActiveTab('craft')}
-          title={itemTitle(t.header.craftTab)}
-        >
-          <span className="grid place-items-center w-[26px] h-[26px] flex-none">
-            <Sparkles className="w-[17px] h-[17px]" />
-          </span>
-          {!collapsed && <span className="text-[13px] font-semibold">{t.header.craftTab}</span>}
-        </button>
-
         {/* Pipeline */}
         <div>
           {!collapsed && <div className="og-eyebrow px-2.5 mb-2">{s.pipeline}</div>}

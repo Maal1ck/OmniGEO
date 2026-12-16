@@ -147,6 +147,7 @@ interface PostgresReportModalProps {
   datasets: SpatialDataset[];
   definedRelationships?: DefinedRelationship[];
   onOpenRelationshipMapper?: () => void;
+  onSchemaImported?: (schema: PostgresDatabaseSchema) => void;
 }
 
 export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
@@ -155,6 +156,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
   datasets,
   definedRelationships = [],
   onOpenRelationshipMapper,
+  onSchemaImported,
 }) => {
   const { theme } = useTheme();
   const { lang: appLang } = useI18n();
@@ -515,6 +517,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
 
       setUsingWorkspaceSource(false);
       setSchema(formattedSchema);
+      onSchemaImported?.(formattedSchema);
       setParseSuccess(reportLang === 'fr' 
         ? `Base "${formattedSchema.databaseName}" chargée avec succès (${formattedSchema.tables.length} tables, ${totalCols} colonnes).`
         : `Database "${formattedSchema.databaseName}" loaded successfully (${formattedSchema.tables.length} tables, ${totalCols} columns).`);
@@ -556,6 +559,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
       handleUpdateHtmlConfig({ ...htmlConfig, tableMetadata });
       setUsingWorkspaceSource(false);
       setSchema(imported.schema);
+      onSchemaImported?.(imported.schema);
       setParseSuccess(reportLang === 'fr'
         ? `Rapport ArcGIS chargé : ${imported.schema.tables.length} tables, ${imported.schema.summary.totalColumns} champs et ${imported.schema.relationships.length} relations.`
         : `ArcGIS report loaded: ${imported.schema.tables.length} tables, ${imported.schema.summary.totalColumns} fields, and ${imported.schema.relationships.length} relationships.`);
@@ -637,6 +641,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
       }
       setUsingWorkspaceSource(false);
       setSchema(parsed);
+      onSchemaImported?.(parsed);
       setParseSuccess(reportLang === 'fr' 
         ? `Schéma DDL analysé : ${parsed.tables.length} tables détectées avec succès.`
         : `DDL schema parsed: ${parsed.tables.length} tables detected successfully.`);

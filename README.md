@@ -23,6 +23,7 @@ OmniGeo provides a clean, modern, local-first processing workbench for GIS analy
 ## 2. Key Architecture & Features
 
 ### 2.1 Batch Workspace
+- **Desktop Workspace & Craft Tools:** The compact workspace combines drag-and-drop ingestion with a searchable, right-side Craft tools panel that can be toggled from the workspace toolbar.
 - **Drag-and-Drop Ingestion:** Accepts multiple files or folders.
 - **Sidecar Intelligence:** Recognizes a Shapefile as an interdependent bundle (`.shp`, `.shx`, `.dbf`, `.prj`, `.cpg`). Warns immediately when critical index (`.shx`) or table (`.dbf`) sidecars are missing.
 - **Non-blocking Metadata Extraction:** Inspects geometry type, feature count, detected CRS, and coordinate bounds.
@@ -44,12 +45,15 @@ OmniGeo provides a clean, modern, local-first processing workbench for GIS analy
 - **Basemap Engine:** Switch between Dark Minimalist, OpenStreetMap, Satellite, and a **100% Offline Spatial Grid** requiring zero internet requests.
 - **Source vs. Output Comparison:** Overlay processed output geometries against source geometries to visually audit reprojection fidelity.
 - **Tabular Attribute Inspector:** Sortable, searchable table viewer with column schema analysis and feature popups.
+- **Cursor Coordinates:** Read live latitude/longitude in EPSG:4326 at the map pointer.
 
 ### 2.4 Batch Job Monitor & Reporting
 - **Multi-threaded Worker Pool:** Configurable concurrency limit to protect system memory and disk I/O.
 - **Per-file Pipeline Logging:** Detailed, timestamped execution steps (Inspect, CRS Transform, Validate, Serialize, Finalize).
 - **Failure Isolation:** Corrupt files fail independently without interrupting or stopping the remaining batch jobs.
-- **GIS Data Dictionary:** Import PostgreSQL metadata or an ArcGIS Pro JSON schema report to document tables, feature classes, and relationships; distinguish PostGIS from ArcGIS spatial layers, export a standalone HTML dictionary grouped by service, and compare two PostgreSQL/ArcGIS JSON snapshots in an HTML change report.
+- **GIS Data Dictionary:** Import PostgreSQL metadata, ArcGIS Pro JSON, or DDL schemas to document tables, feature classes, and relationships; imported table structures can also guide target-column and join-key mapping in Schema Enrichment. Distinguish PostGIS from ArcGIS spatial layers, export a standalone HTML dictionary grouped by service, and compare two PostgreSQL/ArcGIS JSON snapshots in an HTML change report.
+- **Schema Enrichment:** Generate ArcPy or SQL scripts that insert only rows missing from the target by one or more matching keys. Existing rows are left unchanged and the target schema is never altered; geometry is copied when the source and target support it.
+- **Geometry Attributes Craft:** Add source-CRS X/Y fields for points, and geodesic length fields for lines or polygon perimeters.
 ### 2.5 Groundbreaking GIS Engineering Capabilities
 1. **Spatial Pre-Flight Doctor & Auto-Repair:**
    - Heuristic coordinate axis-inversion ($X \leftrightarrow Y$ / Lat vs. Lon) diagnosis with confidence score and 1-click swap repair.
@@ -85,8 +89,9 @@ npm run electron:start
 ### 3.2 Create the Windows installer
 
 Install the Python GIS dependencies and PyInstaller once, then create the
-distributable Windows x64 setup installer. The build bundles the native GDAL
-OpenFileGDB exporter with the app:
+distributable Windows x64 setup installer. The build bundles the FileGDB
+exporter and its Pyogrio-provided GDAL runtime with the app. End users do not
+need Python or a separate GDAL installation:
 
 \`\`\`powershell
 python -m pip install ".[filegdb-exporter]"
@@ -94,6 +99,9 @@ npm run dist:win
 \`\`\`
 
 The installer is written to the \`release\` directory.
+
+The standalone \`gdal\` Python package is intentionally not installed. Pyogrio
+provides the GDAL runtime used by the bundled OpenFileGDB exporter.
 
 ---
 

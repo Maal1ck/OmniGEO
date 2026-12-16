@@ -82,6 +82,24 @@
   }
 }
 
+html {
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+select {
+  color-scheme: inherit;
+}
+
+[data-theme="dark"] select option,
+[data-theme="dark"] select optgroup {
+  background-color: #101917;
+  color: #EAEEE8;
+}
+
 /* Arabic Typography and RTL Enhancements */
 [dir="rtl"], [lang="ar"] {
   font-family: 'IBM Plex Sans Arabic', 'Sora', system-ui, -apple-system, sans-serif;

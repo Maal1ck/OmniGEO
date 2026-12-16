@@ -90,6 +90,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const isFr = lang === 'fr';
   const { theme } = useTheme();
   const mapContainerRef = useRef<HTMLDivElement>(null);
+  const cursorCoordinatesRef = useRef<HTMLSpanElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const multiGeojsonLayersRef = useRef<Map<string, L.GeoJSON>>(new Map());
   const multiGeojsonSourceRefs = useRef<Map<string, { geojson: any; crsCode: string }>>(new Map());
@@ -344,6 +345,15 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         center: AFRICA_CENTER,
         zoom: 3.5,
         zoomControl: false,
+      });
+      map.on('mousemove', (event: L.LeafletMouseEvent) => {
+        if (cursorCoordinatesRef.current) {
+          cursorCoordinatesRef.current.textContent =
+            `${event.latlng.lat.toFixed(6)}, ${event.latlng.lng.toFixed(6)}`;
+        }
+      });
+      map.on('mouseout', () => {
+        if (cursorCoordinatesRef.current) cursorCoordinatesRef.current.textContent = '--, --';
       });
 
       // Frame the entire African continent initially
@@ -1598,6 +1608,20 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               ref={mapContainerRef}
               className={`w-full h-full ${isOverlayOpen ? 'invisible opacity-0 pointer-events-none' : ''}`}
             />
+            <div
+              aria-label={t.map.cursorCoordinates}
+              className={`absolute bottom-3 left-3 z-[1000] pointer-events-none rounded-md border px-2.5 py-1.5 font-mono text-[10px] shadow-lg backdrop-blur-md ${
+                theme === 'light'
+                  ? 'border-[#C2D2C2] bg-white/90 text-stone-700'
+                  : 'border-stone-700/80 bg-[#101917]/90 text-stone-200'
+              }`}
+            >
+              <span className="me-2 font-sans text-[9px] uppercase tracking-wide text-stone-500">
+                {t.map.cursorCoordinates}
+              </span>
+              <span className="me-2 text-stone-500">·</span>
+              <span ref={cursorCoordinatesRef}>--, --</span>
+            </div>
             {(mapProjectionError || outputProjectionError || mapProjectionWarning) && (
               <div
                 role={mapProjectionError || outputProjectionError ? 'alert' : 'status'}

@@ -118,7 +118,7 @@ export const Header: React.FC<HeaderProps> = ({
   const activePreset = PRESET_PROFILES.find(p => p.id === selectedPresetId);
   const sh = t.shell;
   const SECTIONS: Record<NavTab, { step?: string; title: string; hint: string }> = {
-    craft: { title: t.header.craftTab, hint: sh.hintCraft },
+    craft: { step: '01', title: t.header.workspaceTab, hint: sh.hintWorkspace },
     workspace: { step: '01', title: t.header.workspaceTab, hint: sh.hintWorkspace },
     map: { step: '02', title: t.header.mapTab, hint: sh.hintMap },
     monitor: { step: '03', title: t.header.monitorTab, hint: sh.hintMonitor },
@@ -135,7 +135,7 @@ export const Header: React.FC<HeaderProps> = ({
     }`}>
       {/* Left: current section (brand + navigation live in the side rail) */}
       <div className="flex min-w-0 items-center gap-2 sm:gap-4">
-        <button type="button" className="md:hidden shrink-0" onClick={() => setActiveTab('craft')} title="OmniGeo by Maodo">
+        <button type="button" className="md:hidden shrink-0" onClick={() => setActiveTab('workspace')} title="OmniGeo by Maodo">
           <Logo size={30} />
         </button>
         <div className="min-w-0 flex items-baseline gap-2 sm:gap-3">

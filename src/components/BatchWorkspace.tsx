@@ -35,6 +35,7 @@ import {
   SlidersHorizontal,
   FileCode2,
   History,
+  Sparkles,
 } from 'lucide-react';
 import {
   SpatialDataset,
@@ -107,6 +108,8 @@ interface BatchWorkspaceProps {
   onOpenScriptStudio?: (datasetId?: string) => void;
   onOpenDatasetHistory?: (datasetId: string) => void;
   onOpenTargetCRS?: () => void;
+  craftSidebarOpen?: boolean;
+  onToggleCraftSidebar?: () => void;
 }
 
 export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
@@ -134,6 +137,8 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
   onOpenScriptStudio,
   onOpenDatasetHistory,
   onOpenTargetCRS,
+  craftSidebarOpen = false,
+  onToggleCraftSidebar,
 }) => {
   const { t, lang } = useI18n();
   const { theme } = useTheme();
@@ -896,7 +901,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
       />
 
       {/* Workspace Header Toolbar */}
-      <div className={`relative z-40 px-6 py-3.5 border-b backdrop-blur-md flex flex-wrap items-center justify-between gap-4 ${
+      <div className={`relative z-40 px-4 py-2.5 border-b backdrop-blur-md flex flex-wrap items-center justify-between gap-3 ${
         theme === 'light' ? 'border-[#D4DFD3] bg-white/90' : 'border-stone-800/80 bg-[#101917]/90'
       }`}>
         {/* Left: Summary Metrics */}
@@ -937,6 +942,26 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
 
         {/* Right: Actions & Ingestion Triggers */}
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {onToggleCraftSidebar && (
+            <button
+              type="button"
+              onClick={onToggleCraftSidebar}
+              aria-expanded={craftSidebarOpen}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                craftSidebarOpen
+                  ? theme === 'light'
+                    ? 'border-amber-400 bg-amber-50 text-amber-900'
+                    : 'border-amber-700/60 bg-amber-950/40 text-amber-300'
+                  : theme === 'light'
+                    ? 'border-[#D4DFD3] bg-white text-stone-700 hover:bg-[#EBF3E8]'
+                    : 'border-stone-800 bg-[#121D1B] text-stone-300 hover:bg-[#182623]'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{lang === 'fr' ? 'Crafts' : 'Craft tools'}</span>
+            </button>
+          )}
+
           {/* 3. Ingestion Filters & Data Types Dropdown */}
           <div className="relative z-50" ref={filterMenuRef}>
             <button
@@ -1161,10 +1186,10 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
       </div>
 
       {datasets.length > 0 && (
-        <section className={`mx-5 mt-3 rounded-xl border p-4 ${
+        <section className={`mx-3 mt-2 rounded-xl border p-3 ${
           theme === 'light' ? 'border-[#D4DFD3] bg-white' : 'border-stone-800 bg-[#101917]'
         }`}>
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className={`text-sm font-display font-bold ${theme === 'light' ? 'text-stone-900' : 'text-stone-100'}`}>
                 Workspace processing
@@ -1196,7 +1221,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-5">
             <label className="space-y-1">
               <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Output format</span>
               <select
@@ -1265,7 +1290,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
             </label>
           </div>
 
-          <label className={`mt-3 inline-flex items-center gap-2 text-xs ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
+          <label className={`mt-2 inline-flex items-center gap-2 text-xs ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
             <input
               type="checkbox"
               checked={settings.isDryRun}
@@ -1275,7 +1300,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
             Validate only (do not change the workspace)
           </label>
 
-          <div className={`mt-3 border-t pt-3 ${theme === 'light' ? 'border-[#E1E8DF]' : 'border-stone-800'}`}>
+          <div className={`mt-2 border-t pt-2 ${theme === 'light' ? 'border-[#E1E8DF]' : 'border-stone-800'}`}>
             <label className={`inline-flex items-center gap-2 text-xs font-medium ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
               <input
                 type="checkbox"
@@ -1395,13 +1420,13 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
       )}
 
       {/* Main Drag-and-Drop Area & Table Layout */}
-      <div className="relative z-10 flex-1 flex flex-col p-5 overflow-hidden gap-4">
+      <div className="relative z-10 flex-1 flex flex-col p-3 overflow-hidden gap-3">
         {/* Elevated Drag and Drop Dropzone with Ingestion Filters & Actions */}
         <div
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`border-2 border-dashed rounded-2xl p-5 transition-all text-center ${
+          className={`border-2 border-dashed rounded-xl p-3 transition-all text-center ${
             isDragging
               ? 'border-amber-400 bg-amber-950/40 glow-amber'
               : theme === 'light'
@@ -1536,22 +1561,6 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                 );
               })}
 
-              {/* Subfolder indicator pill */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIncludeSubfolders(!includeSubfolders);
-                }}
-                title={includeSubfolders ? 'Subfolder scanning enabled' : 'Subfolder scanning disabled'}
-                className={`flex items-center space-x-1 px-2 py-0.5 rounded-md border text-[10px] transition-all ${
-                  includeSubfolders
-                    ? 'bg-emerald-950/50 border-emerald-600/40 text-emerald-300 font-semibold'
-                    : 'bg-stone-900 border-stone-800 text-stone-500'
-                }`}
-              >
-                <span>Subfolders: {includeSubfolders ? 'ON' : 'OFF'}</span>
-              </button>
             </div>
           </div>
         </div>

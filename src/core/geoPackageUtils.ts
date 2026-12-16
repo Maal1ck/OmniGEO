@@ -1,5 +1,6 @@
 import { getCRSByCode } from './crsDefinitions';
 import { getWKTForCRS } from './shapefileBundle';
+import { hasGeometryCoordinates } from './geometryValidation';
 
 export type GeoPackageColumnType = 'TEXT' | 'REAL' | 'INTEGER';
 
@@ -67,21 +68,6 @@ function isCoordinate(value: unknown): value is number[] {
     && Number.isFinite(value[0])
     && typeof value[1] === 'number'
     && Number.isFinite(value[1]);
-}
-
-function hasGeometryCoordinates(geometry: any): boolean {
-  if (!geometry) return false;
-  if (geometry.type === 'GeometryCollection') {
-    return Array.isArray(geometry.geometries)
-      && geometry.geometries.some(hasGeometryCoordinates);
-  }
-
-  const visit = (coordinates: any): boolean => {
-    if (!Array.isArray(coordinates)) return false;
-    if (isCoordinate(coordinates)) return true;
-    return coordinates.some(visit);
-  };
-  return visit(geometry.coordinates);
 }
 
 export function getGeoPackageGeometryTypeName(features: any[]): string {

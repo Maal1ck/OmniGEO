@@ -7,6 +7,29 @@ export interface BoundingBox {
   maxY: number;
 }
 
+export function hasGeometryCoordinates(geometry: any): boolean {
+  if (!geometry) return false;
+  if (geometry.type === 'GeometryCollection') {
+    return Array.isArray(geometry.geometries)
+      && geometry.geometries.some(hasGeometryCoordinates);
+  }
+
+  const visit = (coordinates: any): boolean => {
+    if (!Array.isArray(coordinates)) return false;
+    if (
+      typeof coordinates[0] === 'number'
+      && Number.isFinite(coordinates[0])
+      && typeof coordinates[1] === 'number'
+      && Number.isFinite(coordinates[1])
+    ) {
+      return true;
+    }
+    return coordinates.some(visit);
+  };
+
+  return visit(geometry.coordinates);
+}
+
 export function computeGeoJSONBounds(geojson: any): [number, number, number, number] {
   let minX = Infinity;
   let minY = Infinity;

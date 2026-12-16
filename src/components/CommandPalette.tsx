@@ -91,15 +91,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const commands: CommandItem[] = [
     // Navigation
     {
-      id: 'nav-craft',
-      title: 'Go to Craft Studio ("What do you want to craft?")',
-      category: 'Navigation',
-      icon: <Sparkles className="w-4 h-4 text-amber-400" />,
-      run: () => { setActiveTab('craft'); onClose(); },
-    },
-    {
       id: 'nav-workspace',
-      title: 'Go to Batch Workspace',
+      title: 'Go to Workspace and Craft tools',
       category: 'Navigation',
       icon: <Layers className="w-4 h-4 text-amber-400" />,
       run: () => { setActiveTab('workspace'); onClose(); },

@@ -62,7 +62,6 @@ export interface Translations {
     hintShowcase: string;
     heroKicker: string;
     heroLead: string;
-    heroHint: string;
     stepImport: string;
     stepConfigure: string;
     stepInspect: string;
@@ -127,6 +126,11 @@ export interface Translations {
     calcM2Desc: string;
     calcM2Btn: string;
     calcM2Toast: string;
+    geometryMetricsTitle: string;
+    geometryMetricsDesc: string;
+    geometryMetricsBtn: string;
+    geometryMetricsToast: string;
+    geometryMetricsUnavailable: string;
     aggregateTitle: string;
     aggregateDesc: string;
     aggregateBtn: string;
@@ -214,6 +218,7 @@ export interface Translations {
     allPassed: string;
     mapProjectionError: string;
     mapProjectionWarning: string;
+    cursorCoordinates: string;
   };
   aggregation: {
     title: string;
@@ -419,7 +424,6 @@ export const translations: Record<Language, Translations> = {
       hintShowcase: 'Walkthroughs and reference',
       heroKicker: 'Survey desk',
       heroLead: 'Every conversion starts as a question about a coordinate. Pick a recipe, or follow the pipeline from import to certified output.',
-      heroHint: 'Move across the map to read coordinates',
       stepImport: 'Import',
       stepConfigure: 'Configure',
       stepInspect: 'Inspect',
@@ -484,6 +488,11 @@ export const translations: Record<Language, Translations> = {
       calcM2Desc: 'Calculates high-precision geodesic surface areas and creates a new "surface_m2" column for spatial cadastral appraisal.',
       calcM2Btn: 'Calculate in m²',
       calcM2Toast: 'Calculated surface area in m²! New column added to attribute table.',
+      geometryMetricsTitle: 'Add Point Coordinates & Geometry Length',
+      geometryMetricsDesc: 'Adds source-CRS X/Y fields for points and geodesic length or polygon perimeter in meters.',
+      geometryMetricsBtn: 'Calculate geometry fields',
+      geometryMetricsToast: 'Geometry fields added to the selected dataset.',
+      geometryMetricsUnavailable: 'Select a point, line, or polygon dataset first.',
       aggregateTitle: 'Aggregate Attributes by Field',
       aggregateDesc: 'Group spatial features by category/zone and compute Count, Sum, Mean, Min, or Max. Append summary stats directly as a new column.',
       aggregateBtn: 'Open Aggregation Builder',
@@ -571,6 +580,7 @@ export const translations: Record<Language, Translations> = {
       allPassed: 'All geometry validity and CRS boundary checks passed successfully. Zero topological kinks detected.',
       mapProjectionError: 'The layer could not be transformed to map coordinates:',
       mapProjectionWarning: 'Map display uses an approximate datum transformation because a required grid file is unavailable.',
+      cursorCoordinates: 'Cursor coordinates · EPSG:4326',
     },
     aggregation: {
       title: 'Field Aggregation & Attribute Intelligence',
@@ -774,7 +784,6 @@ export const translations: Record<Language, Translations> = {
       hintShowcase: 'Pas à pas et référence',
       heroKicker: 'Bureau d’étude',
       heroLead: 'Chaque conversion commence par une question sur une coordonnée. Choisissez une recette, ou suivez la chaîne de l’import à la sortie certifiée.',
-      heroHint: 'Survolez la carte pour lire les coordonnées',
       stepImport: 'Importer',
       stepConfigure: 'Configurer',
       stepInspect: 'Inspecter',
@@ -839,6 +848,11 @@ export const translations: Record<Language, Translations> = {
       calcM2Desc: 'Calcul géodésique haute précision des aires avec création immédiate de la colonne "surface_m2" pour expertise cadastrale.',
       calcM2Btn: 'Calculer en m²',
       calcM2Toast: 'Surfaces calculées en m² ! Nouvelle colonne injectée.',
+      geometryMetricsTitle: 'Ajouter les coordonnées des points et la longueur',
+      geometryMetricsDesc: 'Ajoute X/Y dans le SCR source pour les points et la longueur géodésique ou le périmètre des polygones en mètres.',
+      geometryMetricsBtn: 'Calculer les champs géométriques',
+      geometryMetricsToast: 'Les champs géométriques ont été ajoutés au jeu de données.',
+      geometryMetricsUnavailable: 'Sélectionnez d’abord un jeu de données de points, lignes ou polygones.',
       aggregateTitle: 'Agréger les attributs par champ',
       aggregateDesc: 'Regroupez les entités par catégorie/zone et calculez Nombre, Somme, Moyenne, Min ou Max. Ajoutez les statistiques en nouvelle colonne.',
       aggregateBtn: 'Ouvrir l\'agrégateur',
@@ -926,6 +940,7 @@ export const translations: Record<Language, Translations> = {
       allPassed: 'Tous les tests de conformité géométrique et de limites SCR sont validés. Aucun nœud topologique invalide.',
       mapProjectionError: 'La couche ne peut pas être transformée pour son affichage sur la carte :',
       mapProjectionWarning: 'L’affichage utilise une transformation de datum approximative car un fichier de grille requis est indisponible.',
+      cursorCoordinates: 'Coordonnées du curseur · EPSG:4326',
     },
     aggregation: {
       title: 'Agrégation Attributaire & Intelligence Spatiale',
@@ -1129,7 +1144,6 @@ export const translations: Record<Language, Translations> = {
       hintShowcase: 'شروحات ومرجع',
       heroKicker: 'مكتب المسح',
       heroLead: 'كل تحويل يبدأ بسؤال عن إحداثية. اختر وصفة، أو اتبع المسار من الاستيراد إلى المخرجات الموثّقة.',
-      heroHint: 'حرّك المؤشر فوق الخريطة لقراءة الإحداثيات',
       stepImport: 'استيراد',
       stepConfigure: 'إعداد',
       stepInspect: 'فحص',
@@ -1194,6 +1208,11 @@ export const translations: Record<Language, Translations> = {
       calcM2Desc: 'حساب عالي الدقة للمساحات مع إضافة عمود "surface_m2" للتقييم العقاري والمساحي.',
       calcM2Btn: 'حساب بالمتر المربع',
       calcM2Toast: 'تم حساب المساحات بالمتر المربع! تمت إضافة العمود الجديد.',
+      geometryMetricsTitle: 'إضافة إحداثيات النقاط وطول الهندسة',
+      geometryMetricsDesc: 'يضيف حقلي X/Y بالنظام الأصلي للنقاط، والطول الجيوديسي أو محيط المضلع بالمتر.',
+      geometryMetricsBtn: 'حساب حقول الهندسة',
+      geometryMetricsToast: 'تمت إضافة حقول الهندسة إلى مجموعة البيانات المحددة.',
+      geometryMetricsUnavailable: 'يرجى تحديد مجموعة بيانات نقطية أو خطية أو مضلعة أولاً.',
       aggregateTitle: 'تجميع المعالم حسب حقل',
       aggregateDesc: 'تجميع المعالم المكانية حسب المنطقة وحساب العدد والمجموع والمتوسط والحد الأدنى والأقصى وإضافتها كعمود جديد.',
       aggregateBtn: 'فتح أداة التجميع',
@@ -1353,6 +1372,7 @@ export const translations: Record<Language, Translations> = {
       allPassed: 'تم اجتياز جميع اختبارات الصلاحية الهندسية وحدود نظام الإحداثيات بنجاح. خالية من العقد الطوبولوجية.',
       mapProjectionError: 'تعذر تحويل الطبقة لإحداثيات الخريطة:',
       mapProjectionWarning: 'تنبيه: يستخدم عرض الخريطة تحويلاً تقريبياً للمرجع نظراً لعدم توفر ملف الشبكة المطلوب.',
+      cursorCoordinates: 'إحداثيات المؤشر · EPSG:4326',
     },
     aggregation: {
       title: 'تجميع الحقول والذكاء الوصفي',

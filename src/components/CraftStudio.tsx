@@ -25,7 +25,9 @@ import {
   Sliders,
   Play,
   Database,
-  GitMerge
+  GitMerge,
+  X,
+  Ruler,
 } from 'lucide-react';
 import { SpatialDataset, BatchSettings, ConsolidationSettings } from '../types/gis';
 import { SurfaceUnit } from '../core/spatialAnalytics';
@@ -48,6 +50,7 @@ interface CraftStudioProps {
   onOpenAuditCertificate: () => void;
   onOpenPythonModal: () => void;
   onCalculateSurfaces: (unit: SurfaceUnit) => void;
+  onAddGeometryMetrics: () => { success: boolean; error?: string };
   onOpenAggregationModal: () => void;
   onStartBatch: () => void;
   hasCertificate: boolean;
@@ -55,6 +58,8 @@ interface CraftStudioProps {
   onOpenPostgisModal?: () => void;
   onOpenJoinModal?: () => void;
   onOpenPostgresReport?: () => void;
+  layout?: 'full' | 'compact';
+  onClose?: () => void;
 }
 
 export const CraftStudio: React.FC<CraftStudioProps> = ({
@@ -71,6 +76,7 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
   onOpenAuditCertificate,
   onOpenPythonModal,
   onCalculateSurfaces,
+  onAddGeometryMetrics,
   onOpenAggregationModal,
   onStartBatch,
   hasCertificate,
@@ -78,6 +84,8 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
   onOpenPostgisModal,
   onOpenJoinModal,
   onOpenPostgresReport,
+  layout = 'full',
+  onClose,
 }) => {
   const { t, lang } = useI18n();
   const { theme } = useTheme();
@@ -141,6 +149,20 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       onExecute: () => {
         onCalculateSurfaces('m2');
         showToast(t.craft.calcM2Toast);
+      },
+    },
+    {
+      id: 'point-coordinates-and-length',
+      title: t.craft.geometryMetricsTitle,
+      category: 'analytics',
+      description: t.craft.geometryMetricsDesc,
+      icon: Ruler,
+      badge: 'Geometry Attributes',
+      badgeColor: 'bg-amber-950 text-amber-300 border-amber-700/50',
+      actionLabel: t.craft.geometryMetricsBtn,
+      onExecute: () => {
+        const result = onAddGeometryMetrics();
+        showToast(result.success ? t.craft.geometryMetricsToast : result.error || t.craft.geometryMetricsUnavailable);
       },
     },
     {
@@ -403,6 +425,95 @@ export const CraftStudio: React.FC<CraftStudioProps> = ({
       action.badge.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCategory && matchesSearch;
   });
+
+  if (layout === 'compact') {
+    return (
+      <aside className={`flex h-full w-[320px] shrink-0 flex-col border-s border-[var(--og-line)] bg-[var(--og-surface)] text-[var(--og-fg)] ${
+        theme === 'light' ? 'shadow-[-8px_0_24px_rgba(27,43,40,0.06)]' : 'shadow-[-8px_0_24px_rgba(0,0,0,0.18)]'
+      }`}>
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--og-line)] px-3 py-2.5">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-bold">{lang === 'fr' ? 'Atelier Craft' : 'Craft tools'}</h2>
+            <p className="mt-0.5 text-[10px] text-[var(--og-fg-3)]">{filteredActions.length} {t.shell.crafts}</p>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md p-1.5 text-[var(--og-fg-3)] hover:bg-[var(--og-surface-2)] hover:text-[var(--og-fg)]"
+              aria-label={lang === 'fr' ? 'Fermer les outils Craft' : 'Close craft tools'}
+              title={lang === 'fr' ? 'Fermer' : 'Close'}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="border-b border-[var(--og-line)] p-3">
+          <div className="relative">
+            <Search className="absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--og-fg-3)]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={t.craft.searchPlaceholder}
+              className="w-full rounded-lg border border-[var(--og-line-strong)] bg-[var(--og-bg)] py-2 ps-8 pe-2 text-xs text-[var(--og-fg)] placeholder:text-[var(--og-fg-3)] focus:border-[var(--og-accent)] focus:outline-none"
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() => setSelectedCategory(category.id)}
+                aria-pressed={selectedCategory === category.id}
+                className={`rounded-md border px-2 py-1 text-[10px] transition-colors ${
+                  selectedCategory === category.id
+                    ? 'border-[var(--og-accent)] bg-[var(--og-accent)]/10 text-[var(--og-fg)]'
+                    : 'border-transparent text-[var(--og-fg-3)] hover:bg-[var(--og-surface-2)] hover:text-[var(--og-fg-2)]'
+                }`}
+              >
+                {category.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {filteredActions.length > 0 ? filteredActions.map((action) => {
+            const Icon = action.icon;
+            return (
+              <button
+                key={action.id}
+                type="button"
+                onClick={action.onExecute}
+                className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-[var(--og-surface-2)]"
+              >
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-[var(--og-line)] bg-[var(--og-bg)] text-[var(--og-accent)]">
+                  <Icon className="h-3.5 w-3.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold text-[var(--og-fg)]">{action.title}</span>
+                  <span className="mt-0.5 block truncate text-[10px] text-[var(--og-fg-3)]">{action.badge}</span>
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--og-fg-3)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--og-accent)] rtl:-scale-x-100" />
+              </button>
+            );
+          }) : (
+            <p className="px-2 py-6 text-center text-xs text-[var(--og-fg-3)]">
+              {lang === 'fr' ? 'Aucun outil ne correspond à la recherche.' : 'No craft tools match your search.'}
+            </p>
+          )}
+        </div>
+
+        {toastMsg && (
+          <div role="status" className="border-t border-[var(--og-line)] px-3 py-2 text-xs text-[var(--og-accent)]">
+            {toastMsg}
+          </div>
+        )}
+      </aside>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-y-auto bg-[var(--og-bg)] p-6 lg:p-8 text-[var(--og-fg)]">
