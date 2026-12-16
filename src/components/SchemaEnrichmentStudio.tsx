@@ -16,12 +16,10 @@ import {
   Download,
   FileCode2,
   FolderInput,
-  KeyRound,
   RotateCcw,
   Search,
   Square,
   Terminal,
-  X,
 } from 'lucide-react';
 import { SpatialDataset } from '../types/gis';
 import { hasGeometryCoordinates } from '../core/geometryValidation';
@@ -30,7 +28,6 @@ import {
   ArcpyGenerationMode,
   EnrichmentColumnSpec,
   EnrichmentFieldType,
-  EnrichmentJoinKey,
   EnrichmentScriptEngine,
   NamingConvention,
   SqlDialect,
@@ -64,38 +61,6 @@ const FIELD_TYPES: { value: EnrichmentFieldType; label: string }[] = [
   { value: 'timestamp', label: 'Timestamp' },
   { value: 'boolean', label: 'Boolean' },
 ];
-
-function guessBestJoinKey(sourceFields: string[], targetFields?: string[]): { sourceKey: string; targetKey: string } {
-  const priorityPatterns = [/^id$/i, /^code/i, /^gid$/i, /^id_/i, /_id$/i, /^matricule/i, /^num/i, /^ref/i, /^cle/i, /^key/i];
-
-  if (targetFields && targetFields.length > 0) {
-    const targetLowerMap = new Map(targetFields.map((f) => [f.toLowerCase(), f]));
-    // First look for priority name exact matches
-    for (const pat of priorityPatterns) {
-      const match = sourceFields.find((sf) => pat.test(sf) && targetLowerMap.has(sf.toLowerCase()));
-      if (match) {
-        return { sourceKey: match, targetKey: targetLowerMap.get(match.toLowerCase())! };
-      }
-    }
-    // Any exact case-insensitive match excluding system fields
-    for (const sf of sourceFields) {
-      if (/^(objectid|fid|ogc_fid|shape|geom|geometry)$/i.test(sf)) continue;
-      if (targetLowerMap.has(sf.toLowerCase())) {
-        return { sourceKey: sf, targetKey: targetLowerMap.get(sf.toLowerCase())! };
-      }
-    }
-  }
-
-  for (const pat of priorityPatterns) {
-    const match = sourceFields.find((sf) => pat.test(sf));
-    if (match) {
-      return { sourceKey: match, targetKey: targetFields?.[0] || match };
-    }
-  }
-
-  const fallback = sourceFields.find((sf) => !/^(objectid|fid|ogc_fid|shape|geom|geometry)$/i.test(sf)) || sourceFields[0] || 'id';
-  return { sourceKey: fallback, targetKey: targetFields?.[0] || fallback };
-}
 
 function isSpatialSourceForStudio(dataset: SpatialDataset): boolean {
   return (dataset.geojson?.features || [])
@@ -154,11 +119,7 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
   const [sqlMode, setSqlMode] = useState<SqlGenerationMode>('insert_from_source');
   const [sqlWrapTransaction, setSqlWrapTransaction] = useState<boolean>(true);
 
-  // Join & populate settings
-  const [sourceJoinKey, setSourceJoinKey] = useState<string>('');
-  const [targetJoinKey, setTargetJoinKey] = useState<string>('');
-  const [additionalJoinKeys, setAdditionalJoinKeys] = useState<EnrichmentJoinKey[]>([]);
-  const [caseInsensitiveJoin, setCaseInsensitiveJoin] = useState<boolean>(true);
+  // Append & geometry settings
   const [embeddedRowLimit, setEmbeddedRowLimit] = useState<number>(500);
   const [sourceGeometryColumn, setSourceGeometryColumn] = useState<string>('geom');
   const [targetGeometryColumnOverride, setTargetGeometryColumnOverride] = useState<string>('');
@@ -244,6 +205,20 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     [targetFieldNames]
   );
 
+  const targetFieldTypeMap = useMemo(() => {
+    const map = new Map<string, string>();
+    if (workspaceTargetDataset) {
+      for (const field of workspaceTargetDataset.fields) {
+        map.set(field.name.toLowerCase(), field.type);
+      }
+    } else if (postgresTargetTable) {
+      for (const col of postgresTargetTable.columns) {
+        map.set(col.name.toLowerCase(), col.dataType);
+      }
+    }
+    return map;
+  }, [workspaceTargetDataset, postgresTargetTable]);
+
   // Update default source paths/names when sourceDataset changes
   useEffect(() => {
     if (!sourceDataset) {
@@ -267,8 +242,17 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     }
 
     const targetNameByLower = new Map(targetFieldNames.map((field) => [field.toLowerCase(), field]));
+    const hasKnownTargetFields = targetFieldNames.length > 0;
     const profiled = profileSourceColumns(sourceDataset, existingTargetColumnSet, namingConvention, columnPrefix)
       .map((column) => {
+        const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(column.sourceName);
+        if (!hasKnownTargetFields) {
+          return {
+            ...column,
+            existsInTarget: false,
+            selected: !isSystemOid,
+          };
+        }
         const targetName = targetNameByLower.get(column.sourceName.toLowerCase())
           || targetNameByLower.get(column.targetName.toLowerCase());
         return targetName
@@ -276,64 +260,34 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
               ...column,
               targetName,
               existsInTarget: true,
-              selected: !/^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(column.sourceName),
+              selected: !isSystemOid,
             }
-          : column;
+          : {
+              ...column,
+              existsInTarget: false,
+              selected: false,
+            };
       });
     setColumns(profiled);
 
-    const srcFieldNames = profiled.map((c) => c.sourceName);
-    const tgtFieldNames = workspaceTargetDataset?.fields.map((f) => f.name);
-    const guessed = guessBestJoinKey(srcFieldNames, tgtFieldNames);
-    setSourceJoinKey(guessed.sourceKey);
-    setTargetJoinKey(guessed.targetKey);
-    setAdditionalJoinKeys([]);
     setSourceGeometryColumn(
       profiled.find((column) => /^(geom|geometry|shape)$/i.test(column.sourceName))?.sourceName || 'geom'
     );
   }, [sourceDataset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // When workspace target changes, sync target name, path, join keys, and schema diff
+  // When workspace target changes, sync target name and path
   useEffect(() => {
-    if (!sourceDataset) return;
-
-    if (workspaceTargetDataset) {
-      const cleanTgt = sanitizeSqlName(workspaceTargetDataset.name).toLowerCase();
-      setTargetTableName(cleanTgt);
-      setArcpyTargetPath(`C:\\SIG\\BaseDonnees.gdb\\${sanitizeArcpyFieldName(workspaceTargetDataset.name)}`);
-
-      const srcFieldNames = sourceDataset.fields.map((f) => f.name);
-      const tgtFieldNames = workspaceTargetDataset.fields.map((f) => f.name);
-      const guessed = guessBestJoinKey(srcFieldNames, tgtFieldNames);
-      setSourceJoinKey(guessed.sourceKey);
-      setTargetJoinKey(guessed.targetKey);
-    }
+    if (!sourceDataset || !workspaceTargetDataset) return;
+    const cleanTgt = sanitizeSqlName(workspaceTargetDataset.name).toLowerCase();
+    setTargetTableName(cleanTgt);
+    setArcpyTargetPath(`C:\\SIG\\BaseDonnees.gdb\\${sanitizeArcpyFieldName(workspaceTargetDataset.name)}`);
   }, [workspaceTargetDataset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!sourceDataset || !postgresTargetTable) return;
     setTargetSchema(postgresTargetTable.schema);
     setTargetTableName(sanitizeSqlName(postgresTargetTable.name).toLowerCase());
-
-    const sourceFieldNames = sourceDataset.fields.map((field) => field.name);
-    const targetFieldNames = postgresTargetTable.columns.map((column) => column.name);
-    const guessed = guessBestJoinKey(sourceFieldNames, targetFieldNames);
-    setSourceJoinKey(guessed.sourceKey);
-    setTargetJoinKey(guessed.targetKey);
   }, [postgresTargetTable?.schema, postgresTargetTable?.name, sourceDataset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const targetJoinKeyOptions = targetFieldNames;
-
-  useEffect(() => {
-    if (targetSourceMode !== 'external' || !sourceDataset || targetJoinKeyOptions.length === 0) return;
-    if (targetJoinKeyOptions.some((field) => field.toLowerCase() === targetJoinKey.toLowerCase())) return;
-    const guessed = guessBestJoinKey(
-      sourceDataset.fields.map((field) => field.name),
-      targetJoinKeyOptions
-    );
-    setSourceJoinKey(guessed.sourceKey);
-    setTargetJoinKey(guessed.targetKey);
-  }, [targetSourceMode, sourceDataset, targetJoinKey, targetJoinKeyOptions]);
 
   const targetGeometryColumn = useMemo(() => {
     const schemaGeometry = postgresTargetTable?.columns.find((column) => column.isGeometry)?.name;
@@ -369,43 +323,57 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
 
   // Re-evaluate target matches when the chosen target schema changes.
   useEffect(() => {
+    const hasKnownTargets = targetFieldNames.length > 0;
     const targetNameByLower = new Map(targetFieldNames.map((field) => [field.toLowerCase(), field]));
     setColumns((prev) =>
       prev.map((col) => {
-        const targetName = targetNameByLower.get(col.sourceName.toLowerCase())
-          || targetNameByLower.get(col.targetName.toLowerCase());
+        const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(col.sourceName);
+        if (!hasKnownTargets) {
+          return {
+            ...col,
+            targetName: col.targetName || formatColumnName(col.sourceName, namingConvention, columnPrefix),
+            existsInTarget: false,
+            selected: col.existsInTarget ? !isSystemOid : col.selected,
+          };
+        }
+        const targetName = targetNameByLower.get(col.targetName.toLowerCase())
+          || targetNameByLower.get(col.sourceName.toLowerCase());
         const exists = Boolean(targetName);
         const wasExisting = col.existsInTarget;
-        const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(col.sourceName);
         return {
           ...col,
           targetName: targetName || col.targetName,
           existsInTarget: exists,
-          selected: exists !== wasExisting ? (exists && !isSystemOid) : col.selected && exists,
+          selected: exists ? (wasExisting ? col.selected : !isSystemOid) : false,
         };
       })
     );
-  }, [targetFieldNames]);
+  }, [targetFieldNames]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Apply naming convention or prefix changes across all columns
   const applyNamingRules = (nextConvention: NamingConvention, nextPrefix: string) => {
     setNamingConvention(nextConvention);
     setColumnPrefix(nextPrefix);
+    const hasKnownTargets = targetFieldNames.length > 0;
     const targetNameByLower = new Map(targetFieldNames.map((field) => [field.toLowerCase(), field]));
     setColumns((prev) =>
       prev.map((col) => {
+        const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(col.sourceName);
         const formattedName = formatColumnName(col.sourceName, nextConvention, nextPrefix);
-        const nextTargetName = targetNameByLower.get(col.sourceName.toLowerCase())
-          || targetNameByLower.get(formattedName.toLowerCase())
-          || formattedName;
-        const exists =
-          existingTargetColumnSet.has(col.sourceName.toLowerCase()) ||
-          existingTargetColumnSet.has(nextTargetName.toLowerCase());
+        if (!hasKnownTargets) {
+          return {
+            ...col,
+            targetName: formattedName,
+            existsInTarget: false,
+          };
+        }
+        const matchedTarget = targetNameByLower.get(formattedName.toLowerCase())
+          || targetNameByLower.get(col.sourceName.toLowerCase());
         return {
           ...col,
-          targetName: nextTargetName,
-          existsInTarget: exists,
-          selected: exists && !/^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(col.sourceName),
+          targetName: matchedTarget || formattedName,
+          existsInTarget: Boolean(matchedTarget),
+          selected: Boolean(matchedTarget) && !isSystemOid,
         };
       })
     );
@@ -428,15 +396,20 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
 
   // Update a single column property
   const updateColumn = (sourceName: string, patch: Partial<EnrichmentColumnSpec>) => {
+    const hasKnownTargets = targetFieldNames.length > 0;
     setColumns((prev) =>
       prev.map((col) => {
         if (col.sourceName !== sourceName) return col;
         const updated = { ...col, ...patch };
         if (patch.targetName !== undefined) {
-          updated.existsInTarget =
-            existingTargetColumnSet.has(col.sourceName.toLowerCase()) ||
-            existingTargetColumnSet.has(patch.targetName.trim().toLowerCase());
-          if (!updated.existsInTarget) updated.selected = false;
+          const trimmedTarget = patch.targetName.trim();
+          if (hasKnownTargets) {
+            updated.existsInTarget = existingTargetColumnSet.has(trimmedTarget.toLowerCase());
+            if (!updated.existsInTarget) updated.selected = false;
+          } else {
+            updated.existsInTarget = false;
+            if (!trimmedTarget) updated.selected = false;
+          }
         }
         if (patch.targetType === 'string' && (!updated.length || updated.length <= 0)) {
           updated.length = Math.max(50, Math.min(255, updated.maxObservedLength || 100));
@@ -446,55 +419,79 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     );
   };
 
-  const selectTargetFieldsOnly = () => {
+  const autoMapColumnsByName = () => {
+    const hasKnownTargets = targetFieldNames.length > 0;
+    const targetNameByLower = new Map(targetFieldNames.map((field) => [field.toLowerCase(), field]));
     setColumns((prev) =>
       prev.map((c) => {
         const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(c.sourceName);
-        return { ...c, selected: c.existsInTarget && !isSystemOid };
+        if (!hasKnownTargets) {
+          const formatted = formatColumnName(c.sourceName, namingConvention, columnPrefix);
+          return { ...c, targetName: formatted, existsInTarget: false, selected: !isSystemOid };
+        }
+        const formatted = formatColumnName(c.sourceName, namingConvention, columnPrefix);
+        const matchedTarget = targetNameByLower.get(c.sourceName.toLowerCase())
+          || targetNameByLower.get(formatted.toLowerCase());
+        return matchedTarget
+          ? { ...c, targetName: matchedTarget, existsInTarget: true, selected: !isSystemOid }
+          : { ...c, existsInTarget: false, selected: false };
       })
     );
   };
 
   const selectAllColumns = () => {
-    setColumns((prev) => prev.map((c) => ({
-      ...c,
-      selected: c.existsInTarget && !/^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(c.sourceName),
-    })));
+    const hasKnownTargets = targetFieldNames.length > 0;
+    setColumns((prev) => prev.map((c) => {
+      const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(c.sourceName);
+      if (isSystemOid) return { ...c, selected: false };
+      if (hasKnownTargets) return { ...c, selected: c.existsInTarget };
+      return { ...c, selected: Boolean(c.targetName.trim()) };
+    }));
   };
 
   const selectNoColumns = () => {
     setColumns((prev) => prev.map((c) => ({ ...c, selected: false })));
   };
 
-  const addAdditionalJoinKey = () => {
-    const usedSourceKeys = new Set([sourceJoinKey, ...additionalJoinKeys.map((key) => key.sourceKey)]);
-    const nextSource = columns.find((column) => !usedSourceKeys.has(column.sourceName))?.sourceName || columns[0]?.sourceName || '';
-    const usedTargetKeys = new Set([targetJoinKey, ...additionalJoinKeys.map((key) => key.targetKey)]);
-    const nextTarget = targetJoinKeyOptions.find((field) => field.toLowerCase() === nextSource.toLowerCase())
-      || targetJoinKeyOptions.find((field) => !usedTargetKeys.has(field))
-      || nextSource;
-    setAdditionalJoinKeys((previous) => [...previous, { sourceKey: nextSource, targetKey: nextTarget }]);
-  };
-
   const resetColumnsFromProfile = () => {
     if (!sourceDataset) return;
     setNamingConvention('keep');
     setColumnPrefix('');
+    const hasKnownTargets = targetFieldNames.length > 0;
     const targetNameByLower = new Map(targetFieldNames.map((field) => [field.toLowerCase(), field]));
     setColumns(profileSourceColumns(sourceDataset, existingTargetColumnSet, 'keep', '').map((column) => {
+      const isSystemOid = /^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(column.sourceName);
+      if (!hasKnownTargets) {
+        return { ...column, existsInTarget: false, selected: !isSystemOid };
+      }
       const targetName = targetNameByLower.get(column.sourceName.toLowerCase())
         || targetNameByLower.get(column.targetName.toLowerCase());
       return targetName
-        ? { ...column, targetName, existsInTarget: true, selected: !/^(objectid|fid|ogc_fid|shape|shape_length|shape_area|geom|geometry)$/i.test(column.sourceName) }
-        : column;
+        ? { ...column, targetName, existsInTarget: true, selected: !isSystemOid }
+        : { ...column, existsInTarget: false, selected: false };
     }));
   };
+
+  const duplicateTargetNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const col of columns) {
+      if (!col.selected || !col.targetName.trim()) continue;
+      const key = col.targetName.trim().toLowerCase();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    for (const [key, count] of counts.entries()) {
+      if (count > 1) duplicates.add(key);
+    }
+    return duplicates;
+  }, [columns]);
 
   // Generate script reactively
   const generatedResult = useMemo(() => {
     if (!sourceDataset) return null;
     return generateEnrichmentScript({
       engine,
+      appendOnly: true,
       sourceDataset,
       targetSchema,
       targetTableName,
@@ -509,18 +506,18 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
       sqlMode,
       sqlWrapTransaction,
       sqlIncludeComments: false,
-      targetJoinKey,
-      sourceJoinKey,
-      additionalJoinKeys,
-      caseInsensitiveJoin,
+      targetJoinKey: '',
+      sourceJoinKey: '',
+      additionalJoinKeys: [],
+      caseInsensitiveJoin: false,
       overwritePolicy: 'overwrite',
       embeddedRowLimit,
       sourceGeometryColumn,
       targetGeometryColumn: targetGeometryColumnOverride || targetGeometryColumn,
       targetGeometrySRID,
       targetGeometryType,
-      targetFieldsKnown: targetSourceMode !== 'external' || existingTargetColumnSet.size > 0,
-      knownTargetFields: Array.from(existingTargetColumnSet),
+      targetFieldsKnown: targetSourceMode !== 'external' || targetFieldNames.length > 0,
+      knownTargetFields: targetFieldNames,
       columns,
     });
   }, [
@@ -537,10 +534,6 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     sqlDialect,
     sqlMode,
     sqlWrapTransaction,
-    targetJoinKey,
-    sourceJoinKey,
-    additionalJoinKeys,
-    caseInsensitiveJoin,
     embeddedRowLimit,
     sourceGeometryColumn,
     targetGeometryColumnOverride,
@@ -548,7 +541,7 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     targetGeometrySRID,
     targetGeometryType,
     targetSourceMode,
-    existingTargetColumnSet,
+    targetFieldNames,
     columns,
   ]);
 
@@ -601,8 +594,6 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const needsJoinConfig = true;
-
   const isEmbeddedMode =
     (engine === 'arcpy' && arcpyMode === 'standalone_embedded') ||
     (engine === 'sql' && sqlMode === 'standalone_embedded');
@@ -633,12 +624,12 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
             </div>
             <div>
               <h1 className="font-display text-lg font-bold tracking-tight">
-                {isFr ? 'Générateur de Scripts d\'Enrichissement (ArcPy & SQL)' : 'Schema Enrichment Script Generator (ArcPy & SQL)'}
+                {isFr ? 'Générateur de Scripts d\'Ajout (Append · ArcPy & SQL)' : 'Append & Column Mapping Script Studio (ArcPy & SQL)'}
               </h1>
               <p className={`text-xs ${mutedText}`}>
                 {isFr
-                  ? 'Insérez les lignes source absentes dans une table cible sans modifier son schéma.'
-                  : 'Generate scripts that insert unmatched source rows without changing the target schema.'}
+                  ? 'Mappez simplement les colonnes source vers la table cible et ajoutez les lignes sans jointure.'
+                  : 'Map source columns directly to your target table and generate an append script without joins.'}
               </p>
             </div>
           </div>
@@ -648,24 +639,24 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
               <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 tabular-nums">01.</span>
               <p className={labelText}>
                 {isFr
-                  ? 'Importez le fichier source dans l\'espace de travail (Excel, CSV, Shapefile, GeoPackage, FileGDB ou GeoJSON).'
-                  : 'Import your feeding source file into the Workspace (Excel, CSV, Shapefile, GeoPackage, FileGDB, or GeoJSON).'}
+                  ? 'Importez la table source dans l\'espace de travail (Excel, CSV, Shapefile, GeoPackage, FileGDB ou GeoJSON).'
+                  : 'Import your source file into the Workspace (Excel, CSV, Shapefile, GeoPackage, FileGDB, or GeoJSON).'}
               </p>
             </div>
             <div className="flex items-start gap-2.5">
               <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 tabular-nums">02.</span>
               <p className={labelText}>
                 {isFr
-                  ? 'Indiquez la table cible et ses champs existants pour configurer le mappage et les clés.'
-                  : 'Choose the target table and its existing fields to configure mappings and matching keys.'}
+                  ? 'Choisissez la table cible et associez chaque colonne source à sa colonne cible.'
+                  : 'Select the target table and map each source column to its target column.'}
               </p>
             </div>
             <div className="flex items-start gap-2.5">
               <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 tabular-nums">03.</span>
               <p className={labelText}>
                 {isFr
-                  ? 'Téléchargez un script ArcPy (.py) ou SQL (.sql — PostgreSQL, SQL Server, Oracle, SQLite) prêt à exécuter.'
-                  : 'Download a ready-to-run ArcPy (.py) or SQL (.sql — PostgreSQL, SQL Server, Oracle, SQLite) script.'}
+                  ? 'Téléchargez un script d\'ajout ArcPy (.py) ou SQL (.sql — PostgreSQL, SQL Server, Oracle, SQLite) prêt à exécuter.'
+                  : 'Download a ready-to-run ArcPy (.py) or SQL (.sql — PostgreSQL, SQL Server, Oracle, SQLite) append script.'}
               </p>
             </div>
           </div>
@@ -700,16 +691,20 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
           </div>
           <div className="min-w-0">
             <h1 className="font-display text-sm font-bold tracking-tight truncate">
-              {isFr ? 'Générateur de Scripts d\'Enrichissement de Schéma' : 'Schema Enrichment Script Studio'}
+              {isFr ? 'Mappage & Ajout de Colonnes (Append)' : 'Column Mapping & Append Script Studio'}
             </h1>
             <div className={`flex items-center gap-2 text-[11px] font-mono tabular-nums ${mutedText}`}>
               <span>
-                {selectedCount} {isFr ? 'champs cible sélectionnés' : 'target fields selected'}
+                {selectedCount} {isFr ? 'colonnes mappées' : 'mapped columns'}
               </span>
-              <span>·</span>
-              <span>
-                {existingTargetColumnSet.size} {isFr ? 'champs cible disponibles' : 'target fields available'}
-              </span>
+              {targetFieldNames.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {targetFieldNames.length} {isFr ? 'champs cible disponibles' : 'target fields available'}
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span>
                 {sourceDataset.featureCount.toLocaleString()} {isFr ? 'lignes sources' : 'source rows'}
@@ -1085,12 +1080,12 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                   {showExistingColsBox ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                   <span>
                     {isFr
-                      ? 'Champs existants de la table cible (requis)'
-                      : 'Existing target fields (required)'}
+                      ? 'Champs de la table cible (optionnel — active le menu déroulant)'
+                      : 'Target table fields (optional — enables mapping dropdown)'}
                   </span>
                   {existingTargetColumnSet.size > 0 && (
                     <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400 tabular-nums">
-                      · {existingTargetColumnSet.size} {isFr ? 'détectées' : 'matched'}
+                      · {existingTargetColumnSet.size} {isFr ? 'chargés' : 'loaded'}
                     </span>
                   )}
                 </button>
@@ -1103,8 +1098,8 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                       onChange={(e) => setPastedTargetColumns(e.target.value)}
                       placeholder={
                         isFr
-                          ? 'Collez les noms des colonnes déjà présentes dans votre table cible (séparés par virgule, point-virgule ou retour à la ligne), ex: id, code_commune, nom, geom'
-                          : 'Paste existing target column names (comma, semicolon, or newline separated), e.g. id, code_commune, name, geom'
+                          ? 'Optionnel : collez les colonnes de la table cible (séparées par virgule, point-virgule ou retour à la ligne) pour choisir via liste déroulante, ex: id, code_commune, nom, geom'
+                          : 'Optional: paste target column names (comma, semicolon, or newline separated) to select from a dropdown, e.g. id, code_commune, name, geom'
                       }
                       className={`w-full rounded-lg border px-2.5 py-2 text-xs font-mono ${inputCls}`}
                     />
@@ -1114,11 +1109,11 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
             )}
           </section>
 
-          {/* 2. Script Mode & Join Rules */}
+          {/* 2. Append Mode & Options */}
           <section className={`rounded-xl border p-4 space-y-4 ${panelBg}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                {isFr ? '2. Insertion de lignes & règles de correspondance' : '2. Row insertion & matching rules'}
+                {isFr ? '2. Mode d\'ajout (Append) & options' : '2. Append mode & options'}
               </h2>
 
               {engine === 'sql' && (
@@ -1142,13 +1137,13 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
               {([
                 {
                   id: 'insert_from_source',
-                  title: isFr ? 'Depuis une table source' : 'Insert from source table',
-                  desc: isFr ? 'Insère les lignes absentes depuis un chemin/table externe.' : 'Insert missing rows from an external path or database table.',
+                  title: isFr ? 'Append depuis une table source' : 'Append from source table',
+                  desc: isFr ? 'Ajoute toutes les lignes depuis un chemin ou table source en BDD.' : 'Append rows directly from a disk file or database source table.',
                 },
                 {
                   id: 'standalone_embedded',
-                  title: isFr ? 'Données intégrées' : 'Embedded source rows',
-                  desc: isFr ? 'Intègre les lignes du Workspace dans le script.' : 'Embed Workspace rows directly in the generated script.',
+                  title: isFr ? 'Append avec données intégrées' : 'Append embedded rows',
+                  desc: isFr ? 'Intègre directement les lignes du Workspace dans le script.' : 'Embed Workspace rows directly inside the append script.',
                 },
               ] as const).map((mode) => {
                 const active = engine === 'arcpy'
@@ -1179,235 +1174,98 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
               })}
             </div>
 
-            {/* Composite keys prevent duplicate rows without modifying existing records. */}
-            {needsJoinConfig && (
-              <div className={`pt-3 border-t space-y-3 ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className={`flex items-center gap-1 text-[11px] font-medium ${labelText}`}>
-                      <KeyRound className="w-3 h-3 text-amber-500" />
-                      <span>{isFr ? 'Clé principale (source)' : 'Primary source key'}</span>
-                    </label>
-                    <select
-                      value={sourceJoinKey}
-                      onChange={(e) => setSourceJoinKey(e.target.value)}
-                      className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                    >
-                      {columns.map((c) => (
-                        <option key={c.sourceName} value={c.sourceName}>
-                          {c.sourceName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+            {engine === 'sql' && isSpatialSourceForStudio(sourceDataset) && (
+              <div className={`grid grid-cols-1 sm:grid-cols-3 gap-2 border-t pt-3 ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
+                <label className="space-y-1">
+                  <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'Géométrie source' : 'Source geometry field'}</span>
+                  <input
+                    value={sourceGeometryColumn}
+                    onChange={(event) => setSourceGeometryColumn(event.target.value)}
+                    placeholder="geom"
+                    className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'Géométrie cible' : 'Target geometry field'}</span>
+                  <input
+                    value={targetGeometryColumnOverride || targetGeometryColumn}
+                    onChange={(event) => setTargetGeometryColumnOverride(event.target.value)}
+                    placeholder="geom"
+                    className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'SRID cible' : 'Target SRID'}</span>
+                  <input
+                    inputMode="numeric"
+                    value={targetGeometrySRIDOverride || targetGeometrySRID || ''}
+                    onChange={(event) => setTargetGeometrySRIDOverride(event.target.value)}
+                    placeholder={String(getDatasetSrid(sourceDataset) || '')}
+                    className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
+                  />
+                </label>
+              </div>
+            )}
 
-                  <div className="space-y-1">
-                    <label className={`flex items-center gap-1 text-[11px] font-medium ${labelText}`}>
-                      <KeyRound className="w-3 h-3 text-amber-500" />
-                      <span>{isFr ? 'Clé principale (cible)' : 'Primary target key'}</span>
-                    </label>
-                    {targetJoinKeyOptions.length > 0 ? (
-                      <select
-                        value={targetJoinKey}
-                        onChange={(e) => setTargetJoinKey(e.target.value)}
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      >
-                        {targetJoinKeyOptions.map((fieldName) => (
-                          <option key={fieldName} value={fieldName}>
-                            {fieldName}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={targetJoinKey}
-                        onChange={(e) => setTargetJoinKey(e.target.value)}
-                        placeholder={sourceJoinKey || 'id'}
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      />
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`text-[11px] font-medium ${labelText}`}>
-                      {isFr ? 'Clés supplémentaires (facultatif)' : 'Additional match keys (optional)'}
-                    </span>
+            {/* Embedded Row Limit */}
+            {isEmbeddedMode && (
+              <div className={`flex flex-wrap items-center gap-3 text-xs pt-2 border-t ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
+                <label className={`text-[11px] font-medium ${labelText}`}>
+                  {isFr ? 'Limite de lignes embarquées (0 = tout) :' : 'Embedded row limit (0 = all):'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={embeddedRowLimit}
+                  onChange={(e) => setEmbeddedRowLimit(Math.max(0, Number(e.target.value) || 0))}
+                  className={`w-24 rounded-md border px-2 py-1 text-xs font-mono tabular-nums ${inputCls}`}
+                />
+                <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                  {[100, 500, 2000, 0].map((lim) => (
                     <button
+                      key={lim}
                       type="button"
-                      onClick={addAdditionalJoinKey}
-                      disabled={columns.length === 0}
-                      className="rounded border border-amber-600/50 px-2 py-1 text-[10px] font-medium text-amber-700 hover:bg-amber-500/10 disabled:opacity-40 dark:text-amber-400"
+                      onClick={() => setEmbeddedRowLimit(lim)}
+                      className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                        embeddedRowLimit === lim
+                          ? 'border-amber-500 text-amber-600 dark:text-amber-400 font-semibold'
+                          : isLight
+                            ? 'border-[#C2D2C2] text-stone-600 hover:text-stone-950'
+                            : 'border-stone-700 text-stone-400 hover:text-stone-100'
+                      }`}
                     >
-                      {isFr ? '+ Ajouter une clé' : '+ Add key pair'}
+                      {lim === 0 ? (isFr ? 'Tout' : 'All') : lim}
                     </button>
-                  </div>
-                  {additionalJoinKeys.length > 0 && (
-                    <div className={`grid grid-cols-2 gap-2 text-[10px] ${mutedText}`}>
-                      <span>{isFr ? 'Champ source' : 'Source field'}</span>
-                      <span>{isFr ? 'Champ cible' : 'Target field'}</span>
-                    </div>
-                  )}
-                  {additionalJoinKeys.map((key, index) => (
-                    <div key={index} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-                      <select
-                        aria-label={isFr ? `Clé source supplémentaire ${index + 1}` : `Additional source key ${index + 1}`}
-                        value={key.sourceKey}
-                        onChange={(event) => setAdditionalJoinKeys((previous) => previous.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, sourceKey: event.target.value } : item
-                        ))}
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      >
-                        {columns.map((column) => <option key={column.sourceName} value={column.sourceName}>{column.sourceName}</option>)}
-                      </select>
-                      {targetJoinKeyOptions.length > 0 ? (
-                        <select
-                          aria-label={isFr ? `Clé cible supplémentaire ${index + 1}` : `Additional target key ${index + 1}`}
-                          value={key.targetKey}
-                          onChange={(event) => setAdditionalJoinKeys((previous) => previous.map((item, itemIndex) =>
-                            itemIndex === index ? { ...item, targetKey: event.target.value } : item
-                          ))}
-                          className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                        >
-                          {targetJoinKeyOptions.map((fieldName) => <option key={fieldName} value={fieldName}>{fieldName}</option>)}
-                        </select>
-                      ) : (
-                        <input
-                          aria-label={isFr ? `Clé cible supplémentaire ${index + 1}` : `Additional target key ${index + 1}`}
-                          value={key.targetKey}
-                          onChange={(event) => setAdditionalJoinKeys((previous) => previous.map((item, itemIndex) =>
-                            itemIndex === index ? { ...item, targetKey: event.target.value } : item
-                          ))}
-                          placeholder={isFr ? 'Champ cible' : 'Target field'}
-                          className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        aria-label={isFr ? 'Supprimer la clé' : 'Remove key pair'}
-                        onClick={() => setAdditionalJoinKeys((previous) => previous.filter((_, itemIndex) => itemIndex !== index))}
-                        className="rounded p-1.5 text-stone-500 hover:bg-rose-500/10 hover:text-rose-500"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
                   ))}
                 </div>
-
-                {engine === 'sql' && isSpatialSourceForStudio(sourceDataset) && (
-                  <div className={`grid grid-cols-1 sm:grid-cols-3 gap-2 border-t pt-3 ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
-                    <label className="space-y-1">
-                      <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'Géométrie source' : 'Source geometry field'}</span>
-                      <input
-                        value={sourceGeometryColumn}
-                        onChange={(event) => setSourceGeometryColumn(event.target.value)}
-                        placeholder="geom"
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'Géométrie cible' : 'Target geometry field'}</span>
-                      <input
-                        value={targetGeometryColumnOverride || targetGeometryColumn}
-                        onChange={(event) => setTargetGeometryColumnOverride(event.target.value)}
-                        placeholder="geom"
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className={`block text-[11px] font-medium ${labelText}`}>{isFr ? 'SRID cible' : 'Target SRID'}</span>
-                      <input
-                        inputMode="numeric"
-                        value={targetGeometrySRIDOverride || targetGeometrySRID || ''}
-                        onChange={(event) => setTargetGeometrySRIDOverride(event.target.value)}
-                        placeholder={String(getDatasetSrid(sourceDataset) || '')}
-                        className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputCls}`}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                {/* Embedded Row Limit */}
-                {isEmbeddedMode && (
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <label className={`text-[11px] font-medium ${labelText}`}>
-                      {isFr ? 'Limite de lignes embarquées (0 = tout) :' : 'Embedded row limit (0 = all):'}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={50000}
-                      value={embeddedRowLimit}
-                      onChange={(e) => setEmbeddedRowLimit(Math.max(0, Number(e.target.value) || 0))}
-                      className={`w-24 rounded-md border px-2 py-1 text-xs font-mono tabular-nums ${inputCls}`}
-                    />
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono">
-                      {[100, 500, 2000, 0].map((lim) => (
-                        <button
-                          key={lim}
-                          type="button"
-                          onClick={() => setEmbeddedRowLimit(lim)}
-                          className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
-                            embeddedRowLimit === lim
-                              ? 'border-amber-500 text-amber-600 dark:text-amber-400 font-semibold'
-                              : isLight
-                                ? 'border-[#C2D2C2] text-stone-600 hover:text-stone-950'
-                                : 'border-stone-700 text-stone-400 hover:text-stone-100'
-                          }`}
-                        >
-                          {lim === 0 ? (isFr ? 'Tout' : 'All') : lim}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 
             {/* Engine Options Checkboxes */}
             <div className={`flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 border-t text-xs ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
-              {needsJoinConfig && (
+              {engine === 'sql' ? (
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
-                    checked={caseInsensitiveJoin}
-                    onChange={(e) => setCaseInsensitiveJoin(e.target.checked)}
+                    checked={sqlWrapTransaction}
+                    onChange={(e) => setSqlWrapTransaction(e.target.checked)}
                     className="accent-amber-600 rounded"
                   />
                   <span className={labelText}>
-                    {isFr ? 'Jointure tolérante (TRIM + casse)' : 'Case-insensitive TRIM join'}
+                    {isFr ? 'Transaction BEGIN / COMMIT' : 'Wrap in BEGIN / COMMIT'}
                   </span>
                 </label>
-              )}
-
-              {engine === 'sql' ? (
-                <>
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={sqlWrapTransaction}
-                      onChange={(e) => setSqlWrapTransaction(e.target.checked)}
-                      className="accent-amber-600 rounded"
-                    />
-                    <span className={labelText}>
-                      {isFr ? 'Transaction BEGIN / COMMIT' : 'Wrap in BEGIN / COMMIT'}
-                    </span>
-                  </label>
-                </>
               ) : (
-                <>
-                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={arcpyAddMessages}
-                      onChange={(e) => setArcpyAddMessages(e.target.checked)}
-                      className="accent-amber-600 rounded"
-                    />
-                    <span className={labelText}>arcpy.AddMessage</span>
-                  </label>
-                </>
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={arcpyAddMessages}
+                    onChange={(e) => setArcpyAddMessages(e.target.checked)}
+                    className="accent-amber-600 rounded"
+                  />
+                  <span className={labelText}>arcpy.AddMessage</span>
+                </label>
               )}
             </div>
           </section>
@@ -1417,15 +1275,15 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
             <div className={`p-4 border-b space-y-3 ${isLight ? 'border-[#E1E8DF]' : 'border-white/[0.06]'}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                  {isFr ? '3. Champs cible à renseigner dans les nouvelles lignes' : '3. Existing target fields for inserted rows'}
+                  {isFr ? '3. Mappage des colonnes (Source → Cible)' : '3. Column mapping (Source → Target)'}
                 </h2>
                 <div className="flex flex-wrap items-center gap-3 text-[11px]">
                   <button
                     type="button"
-                    onClick={selectTargetFieldsOnly}
+                    onClick={autoMapColumnsByName}
                     className="font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
                   >
-                    {isFr ? 'Champs disponibles uniquement' : 'Available target fields'}
+                    {isFr ? 'Auto-mapper par nom' : 'Auto-map by name'}
                   </button>
                   <span className={mutedText}>·</span>
                   <button
@@ -1433,7 +1291,7 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                     onClick={selectAllColumns}
                     className={`hover:underline cursor-pointer ${labelText}`}
                   >
-                    {isFr ? 'Tous les champs disponibles' : 'All available'}
+                    {isFr ? 'Tout sélectionner' : 'Select all'}
                   </button>
                   <span className={mutedText}>·</span>
                   <button
@@ -1497,7 +1355,7 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                   }`}>
                     <th className="py-2 pl-3 pr-2 w-8"></th>
                     <th className="py-2 px-2">{isFr ? 'Colonne source' : 'Source field'}</th>
-                    <th className="py-2 px-2">{isFr ? 'Champ cible' : 'Target field'}</th>
+                    <th className="py-2 px-2">{isFr ? 'Colonne cible' : 'Target field'}</th>
                     <th className="py-2 px-2">{isFr ? 'Type' : 'Type'}</th>
                     <th className="py-2 px-2 w-16">{isFr ? 'Long.' : 'Len.'}</th>
                     <th className="py-2 px-2">{isFr ? 'Alias / Commentaire' : 'Alias / Comment'}</th>
@@ -1513,6 +1371,10 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                     const showLength =
                       col.targetType === 'string' &&
                       !(engine === 'sql' && sqlDialect === 'sqlite');
+                    const hasTargetList = targetFieldNames.length > 0;
+                    const canToggle = hasTargetList ? col.existsInTarget : Boolean(col.targetName.trim());
+                    const isDuplicate = col.selected && Boolean(col.targetName.trim()) && duplicateTargetNames.has(col.targetName.trim().toLowerCase());
+                    const selectValue = hasTargetList && col.existsInTarget ? col.targetName : '';
 
                     return (
                       <tr
@@ -1531,7 +1393,7 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                           <button
                             type="button"
                             onClick={() => updateColumn(col.sourceName, { selected: !col.selected })}
-                            disabled={!col.existsInTarget}
+                            disabled={!canToggle}
                             className="text-amber-600 dark:text-amber-400 hover:opacity-80 cursor-pointer block disabled:cursor-not-allowed disabled:opacity-30"
                             aria-label={`Toggle ${col.sourceName}`}
                           >
@@ -1549,13 +1411,45 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                           </div>
                         </td>
 
-                        <td className="py-2 px-2 align-middle min-w-[130px]">
-                          <input
-                            type="text"
-                            value={col.targetName}
-                            onChange={(e) => updateColumn(col.sourceName, { targetName: e.target.value })}
-                            className={`w-full rounded border px-2 py-1 text-xs font-mono ${inputCls}`}
-                          />
+                        <td className="py-2 px-2 align-middle min-w-[155px]">
+                          {hasTargetList ? (
+                            <select
+                              value={selectValue}
+                              onChange={(e) => {
+                                const nextTarget = e.target.value;
+                                if (!nextTarget) {
+                                  updateColumn(col.sourceName, { selected: false, existsInTarget: false });
+                                } else {
+                                  updateColumn(col.sourceName, {
+                                    targetName: nextTarget,
+                                    existsInTarget: true,
+                                    selected: true,
+                                  });
+                                }
+                              }}
+                              className={`w-full rounded border px-2 py-1 text-xs font-mono ${inputCls}`}
+                            >
+                              <option value="">
+                                {isFr ? '-- Ignorer (ne pas mapper) --' : '-- Ignore (do not map) --'}
+                              </option>
+                              {targetFieldNames.map((fieldName) => {
+                                const typeHint = targetFieldTypeMap.get(fieldName.toLowerCase());
+                                return (
+                                  <option key={fieldName} value={fieldName}>
+                                    {typeHint ? `${fieldName} (${typeHint})` : fieldName}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              value={col.targetName}
+                              onChange={(e) => updateColumn(col.sourceName, { targetName: e.target.value })}
+                              placeholder={col.sourceName}
+                              className={`w-full rounded border px-2 py-1 text-xs font-mono ${inputCls}`}
+                            />
+                          )}
                         </td>
 
                         <td className="py-2 px-2 align-middle min-w-[135px]">
@@ -1600,13 +1494,17 @@ export const SchemaEnrichmentStudio: React.FC<SchemaEnrichmentStudioProps> = ({
                         </td>
 
                         <td className="py-2 pl-2 pr-3 align-middle text-right whitespace-nowrap">
-                          {col.existsInTarget ? (
-                            <span className={`text-[11px] font-medium ${isLight ? 'text-stone-500' : 'text-stone-400'}`}>
-                              {isFr ? 'Disponible' : 'Available'}
+                          {isDuplicate ? (
+                            <span className={`text-[11px] font-semibold ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
+                              {isFr ? 'Doublon cible' : 'Duplicate'}
+                            </span>
+                          ) : col.selected && (!hasTargetList || col.existsInTarget) ? (
+                            <span className={`text-[11px] font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
+                              {isFr ? 'Mappé' : 'Mapped'}
                             </span>
                           ) : (
-                            <span className={`text-[11px] font-semibold ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
-                              {isFr ? 'À créer séparément' : 'Not in target'}
+                            <span className={`text-[11px] font-medium ${isLight ? 'text-stone-500' : 'text-stone-400'}`}>
+                              {isFr ? 'Ignoré' : 'Skipped'}
                             </span>
                           )}
                         </td>

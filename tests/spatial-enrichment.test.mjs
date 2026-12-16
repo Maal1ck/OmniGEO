@@ -168,3 +168,92 @@ test('embedded SQL and ArcPy inserts include compatible geometry', () => {
   assert.match(python.code, /arcpy\.FromWKT/);
   assert.doesNotMatch(python.code, /AddFields|UpdateCursor|JoinField/);
 });
+
+test('appendOnly mode maps columns directly to target in SQL and ArcPy without join keys', () => {
+  const mappedColumns = [
+    { ...createColumn('id'), targetName: 'target_id' },
+    { ...createColumn('name'), targetName: 'target_name' },
+  ];
+
+  const sqlExternal = generator.generateEnrichmentScript({
+    ...baseConfig,
+    appendOnly: true,
+    engine: 'sql',
+    sqlMode: 'insert_from_source',
+    targetJoinKey: '',
+    sourceJoinKey: '',
+    additionalJoinKeys: [],
+    targetFieldsKnown: true,
+    knownTargetFields: ['target_id', 'target_name', 'geom'],
+    columns: mappedColumns,
+  });
+  assert.equal(sqlExternal.suggestedFileName, 'append_target_from_points_postgresql.sql');
+  assert.match(sqlExternal.code, /INSERT INTO "public"\."target" \("target_id", "target_name", "geom"\)/);
+  assert.match(sqlExternal.code, /SELECT src\."id", src\."name", ST_Transform\(src\."geom", 3857\)/);
+  assert.match(sqlExternal.code, /FROM "public"\."source" AS src;/);
+  assert.doesNotMatch(sqlExternal.code, /ROW_NUMBER|NOT EXISTS|__omnigeo_row_number/);
+  assert.equal(sqlExternal.warnings.length, 0);
+
+  const sqlEmbedded = generator.generateEnrichmentScript({
+    ...baseConfig,
+    appendOnly: true,
+    engine: 'sql',
+    sqlMode: 'standalone_embedded',
+    targetJoinKey: '',
+    sourceJoinKey: '',
+    targetFieldsKnown: false,
+    knownTargetFields: [],
+    columns: mappedColumns,
+  });
+  assert.match(sqlEmbedded.code, /INSERT INTO "public"\."target" \("target_id", "target_name", "geom"\)\nVALUES/);
+  assert.match(sqlEmbedded.code, /ST_GeomFromGeoJSON/);
+  assert.match(sqlEmbedded.code, /ST_Transform/);
+  assert.doesNotMatch(sqlEmbedded.code, /WHERE NOT EXISTS/);
+
+  const oracleEmbedded = generator.generateEnrichmentScript({
+    ...baseConfig,
+    appendOnly: true,
+    engine: 'sql',
+    sqlDialect: 'oracle',
+    sqlMode: 'standalone_embedded',
+    targetGeometryColumn: '',
+    targetFieldsKnown: false,
+    knownTargetFields: [],
+    columns: mappedColumns,
+  });
+  assert.match(oracleEmbedded.code, /INSERT INTO "public"\."target" \("target_id", "target_name"\) VALUES \('A', 'Alpha'\);/);
+  assert.doesNotMatch(oracleEmbedded.code, /NOT EXISTS|FROM DUAL/);
+
+  const arcpyExternal = generator.generateEnrichmentScript({
+    ...baseConfig,
+    appendOnly: true,
+    engine: 'arcpy',
+    arcpyMode: 'insert_from_source',
+    targetJoinKey: '',
+    sourceJoinKey: '',
+    targetFieldsKnown: true,
+    knownTargetFields: ['target_id', 'target_name'],
+    columns: mappedColumns,
+  });
+  assert.equal(arcpyExternal.suggestedFileName, 'append_target_from_points_arcpy.py');
+  assert.match(arcpyExternal.code, /COLUMN_MAPPING = \[\s*\("id", "target_id"\),\s*\("name", "target_name"\)/);
+  assert.match(arcpyExternal.code, /arcpy\.da\.InsertCursor/);
+  assert.match(arcpyExternal.code, /arcpy\.da\.SearchCursor/);
+  assert.doesNotMatch(arcpyExternal.code, /JOIN_KEYS|existing_keys|normalize_key/);
+
+  const arcpyEmbedded = generator.generateEnrichmentScript({
+    ...baseConfig,
+    appendOnly: true,
+    engine: 'arcpy',
+    arcpyMode: 'standalone_embedded',
+    targetJoinKey: '',
+    sourceJoinKey: '',
+    targetFieldsKnown: false,
+    knownTargetFields: [],
+    columns: mappedColumns,
+  });
+  assert.match(arcpyEmbedded.code, /SOURCE_ROWS = \[\s*\("A", "Alpha", "POINT \(-7 32\)"\)/);
+  assert.match(arcpyEmbedded.code, /arcpy\.FromWKT/);
+  assert.doesNotMatch(arcpyEmbedded.code, /JOIN_KEYS|existing_keys|normalize_key/);
+});
+
