@@ -37,6 +37,8 @@ import {
   getColumnMetadataKey,
   getRelationshipMetadataKey,
   getTableMetadataKey,
+  createTableReferenceResolver,
+  collectEffectiveRelationships,
   classifyTableFamily,
   HtmlColumnMetadata,
   HtmlRelationshipMetadata,
@@ -135,18 +137,12 @@ export const DataDictionaryCustomizer: React.FC<DataDictionaryCustomizerProps> =
     !config.excludedTables.includes(getTableMetadataKey(table)) &&
     !(config.excludeTechnicalTables && !isBusinessTable(table))
   );
-  const relationships = [
-    ...(schema.relationships || []),
-    ...config.manualRelationships,
-  ].filter(rel => {
-    const source = rel.sourceTable.toLowerCase();
-    const target = rel.targetTable.toLowerCase();
-    const names = new Set(includedTables.flatMap(table => [
-      table.name.toLowerCase(),
-      getTableMetadataKey(table).toLowerCase(),
-    ]));
-    return names.has(source) && names.has(target);
-  });
+  const resolveIncluded = createTableReferenceResolver(includedTables);
+  const relationships = collectEffectiveRelationships(
+    includedTables,
+    schema.relationships || [],
+    config.manualRelationships || []
+  ).filter(rel => Boolean(resolveIncluded(rel.sourceTable) && resolveIncluded(rel.targetTable)));
 
   const updateTableMetadata = (patch: Partial<HtmlTableMetadata>) => {
     if (!tableKey) return;

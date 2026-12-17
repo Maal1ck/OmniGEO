@@ -2258,6 +2258,108 @@ export function getRelationshipMetadataKey(rel: PostgresRelationship): string {
   return `${rel.sourceTable}.${rel.sourceColumn}->${rel.targetTable}.${rel.targetColumn}`;
 }
 
+function stripTableRefQuotes(value: string): string {
+  return value.trim().replace(/["`']/g, '');
+}
+
+export function createTableReferenceResolver(
+  tables: PostgresTableSchema[]
+): (reference: string) => PostgresTableSchema | undefined {
+  const exactMap = new Map<string, PostgresTableSchema>();
+  const unqualifiedMap = new Map<string, PostgresTableSchema | null>();
+
+  for (const table of tables || []) {
+    const schemaName = stripTableRefQuotes(table.schema || 'public').toLowerCase();
+    const tableName = stripTableRefQuotes(table.name || '').toLowerCase();
+    if (!tableName) continue;
+    const fullKey = `${schemaName}.${tableName}`;
+    exactMap.set(fullKey, table);
+
+    if (unqualifiedMap.has(tableName)) {
+      if (unqualifiedMap.get(tableName) !== table) {
+        unqualifiedMap.set(tableName, null);
+      }
+    } else {
+      unqualifiedMap.set(tableName, table);
+    }
+  }
+
+  return (reference: string): PostgresTableSchema | undefined => {
+    if (!reference) return undefined;
+    const cleaned = stripTableRefQuotes(reference).toLowerCase();
+    if (!cleaned) return undefined;
+    const exact = exactMap.get(cleaned);
+    if (exact) return exact;
+
+    const parts = cleaned.split('.').map(part => stripTableRefQuotes(part)).filter(Boolean);
+    if (parts.length >= 2) {
+      const schemaTable = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+      const match = exactMap.get(schemaTable);
+      if (match) return match;
+    }
+
+    const unqualified = parts[parts.length - 1] || cleaned;
+    return unqualifiedMap.get(unqualified) || undefined;
+  };
+}
+
+export function collectEffectiveRelationships(
+  tables: PostgresTableSchema[],
+  primaryRelationships: PostgresRelationship[] = [],
+  extraRelationships: PostgresRelationship[] = []
+): PostgresRelationship[] {
+  const resolveTable = createTableReferenceResolver(tables);
+  const relMap = new Map<string, PostgresRelationship>();
+
+  const canonicalRefKey = (ref: string): string => {
+    const resolved = resolveTable(ref);
+    return resolved ? getTableMetadataKey(resolved).toLowerCase() : stripTableRefQuotes(ref).toLowerCase();
+  };
+
+  const upsert = (rel: PostgresRelationship) => {
+    if (!rel.sourceTable || !rel.targetTable) return;
+    const srcKey = canonicalRefKey(rel.sourceTable);
+    const tgtKey = canonicalRefKey(rel.targetTable);
+    const srcCol = (rel.sourceColumn || '').trim().toLowerCase();
+    const tgtCol = (rel.targetColumn || '').trim().toLowerCase();
+    const dedupKey = `${srcKey}.${srcCol}->${tgtKey}.${tgtCol}`;
+    if (!relMap.has(dedupKey)) {
+      relMap.set(dedupKey, rel);
+    }
+  };
+
+  for (const rel of primaryRelationships || []) upsert(rel);
+  for (const rel of extraRelationships || []) upsert(rel);
+
+  for (const table of tables || []) {
+    const tableRef = getTableMetadataKey(table);
+    for (const fk of table.foreignKeys || []) {
+      upsert({
+        ...fk,
+        sourceTable: fk.sourceTable || tableRef,
+      });
+    }
+    for (const col of table.columns || []) {
+      if ((col.isForeignKey || col.foreignKeyTarget) && col.foreignKeyTarget?.table) {
+        const targetRef = col.foreignKeyTarget.schema
+          ? `${col.foreignKeyTarget.schema}.${col.foreignKeyTarget.table}`
+          : col.foreignKeyTarget.table;
+        upsert({
+          id: `fk_${table.name}_${col.name}`,
+          constraintName: `fk_${table.name}_${col.name}`,
+          sourceTable: tableRef,
+          sourceColumn: col.name,
+          targetTable: targetRef,
+          targetColumn: col.foreignKeyTarget.column || 'id',
+          management: 'sql',
+        });
+      }
+    }
+  }
+
+  return Array.from(relMap.values());
+}
+
 function sanitizeArchiveName(name: string): string {
   return name
     .normalize('NFD')
@@ -2331,15 +2433,29 @@ export function computeTableProfile(
   const identifiantMetier = metadata?.businessIdentifier.trim() || (isFr ? 'Non renseigné' : 'Not documented');
 
   // 5. Rattachement (Clés étrangères)
-  const rels = (schema.relationships || []).filter(r =>
-    r.sourceTable === table.name || r.sourceTable === tableName ||
-    r.targetTable === table.name || r.targetTable === tableName
-  );
+  const allSchemaTables = schema.tables || [];
+  const resolveTable = createTableReferenceResolver(allSchemaTables);
+  const currentTableKey = getTableMetadataKey(table).toLowerCase();
+  const effectiveRels = collectEffectiveRelationships(allSchemaTables, schema.relationships || []);
+  const rels = effectiveRels.filter(r => {
+    const src = resolveTable(r.sourceTable);
+    const tgt = resolveTable(r.targetTable);
+    const srcMatches = src
+      ? getTableMetadataKey(src).toLowerCase() === currentTableKey
+      : stripTableRefQuotes(r.sourceTable).toLowerCase() === table.name.toLowerCase() ||
+        stripTableRefQuotes(r.sourceTable).toLowerCase() === tableName.toLowerCase();
+    const tgtMatches = tgt
+      ? getTableMetadataKey(tgt).toLowerCase() === currentTableKey
+      : stripTableRefQuotes(r.targetTable).toLowerCase() === table.name.toLowerCase() ||
+        stripTableRefQuotes(r.targetTable).toLowerCase() === tableName.toLowerCase();
+    return srcMatches || tgtMatches;
+  });
   let rattachement = isFr ? 'Aucune relation documentée' : 'No relationship documented';
   if (rels.length > 0) {
-    rattachement = rels.map(r =>
-      `${r.sourceTable}.${r.sourceColumn} → ${r.targetTable}.${r.targetColumn}`
-    ).join(' ; ');
+    rattachement = rels.map(r => {
+      const card = r.cardinality ? ` (${r.cardinality})` : '';
+      return `${r.sourceTable}.${r.sourceColumn} → ${r.targetTable}.${r.targetColumn}${card}`;
+    }).join(' ; ');
   } else {
     const fkCols = (table.columns || []).filter(c => c.isForeignKey);
     if (fkCols.length > 0) {
@@ -3196,28 +3312,49 @@ export function generateStandaloneHtmlReport(
     !excludedTables.has(getTableMetadataKey(table)) &&
     !(cfg.excludeTechnicalTables && !isBusinessTable(table))
   );
-  const includedTableNames = new Set(allTables.flatMap(table => [
-    table.name.toLowerCase(),
-    getTableMetadataKey(table).toLowerCase(),
-  ]));
-  const relationshipMap = new Map<string, PostgresRelationship>();
-  for (const relationship of [...(schema.relationships || []), ...cfg.manualRelationships]) {
-    relationshipMap.set(getRelationshipMetadataKey(relationship), relationship);
-  }
-  const allRelationships = Array.from(relationshipMap.values())
-    .filter(rel =>
-      includedTableNames.has(rel.sourceTable.toLowerCase()) &&
-      includedTableNames.has(rel.targetTable.toLowerCase())
-    )
+  const resolveTable = createTableReferenceResolver(allTables);
+  const getRelSourceKey = (rel: PostgresRelationship): string => {
+    const resolved = resolveTable(rel.sourceTable);
+    return resolved
+      ? getTableMetadataKey(resolved).toLowerCase()
+      : stripTableRefQuotes(rel.sourceTable).toLowerCase();
+  };
+  const getRelTargetKey = (rel: PostgresRelationship): string => {
+    const resolved = resolveTable(rel.targetTable);
+    return resolved
+      ? getTableMetadataKey(resolved).toLowerCase()
+      : stripTableRefQuotes(rel.targetTable).toLowerCase();
+  };
+  const findRelMetadata = (rel: PostgresRelationship): HtmlRelationshipMetadata | undefined => {
+    const direct = cfg.relationshipMetadata[getRelationshipMetadataKey(rel)];
+    if (direct) return direct;
+    const srcTable = resolveTable(rel.sourceTable);
+    const tgtTable = resolveTable(rel.targetTable);
+    if (srcTable && tgtTable) {
+      const qualifiedKey = `${getTableMetadataKey(srcTable)}.${rel.sourceColumn}->${getTableMetadataKey(tgtTable)}.${rel.targetColumn}`;
+      if (cfg.relationshipMetadata[qualifiedKey]) return cfg.relationshipMetadata[qualifiedKey];
+      const unqualifiedKey = `${srcTable.name}.${rel.sourceColumn}->${tgtTable.name}.${rel.targetColumn}`;
+      if (cfg.relationshipMetadata[unqualifiedKey]) return cfg.relationshipMetadata[unqualifiedKey];
+    }
+    return undefined;
+  };
+
+  const effectiveRelationships = collectEffectiveRelationships(
+    allTables,
+    schema.relationships || [],
+    cfg.manualRelationships || []
+  );
+  const allRelationships = effectiveRelationships
+    .filter(rel => Boolean(resolveTable(rel.sourceTable) && resolveTable(rel.targetTable)))
     .map(rel => {
-      const metadata = cfg.relationshipMetadata[getRelationshipMetadataKey(rel)];
+      const metadata = findRelMetadata(rel);
       return metadata ? {
         ...rel,
         nature: metadata.nature ?? rel.nature,
-        cardinality: (metadata.cardinality || undefined) as PostgresRelationship['cardinality'],
-        sourceCardinality: metadata.sourceCardinality || undefined,
-        targetCardinality: metadata.targetCardinality || undefined,
-        mandatory: metadata.mandatory,
+        cardinality: (metadata.cardinality || rel.cardinality || undefined) as PostgresRelationship['cardinality'],
+        sourceCardinality: metadata.sourceCardinality || rel.sourceCardinality || undefined,
+        targetCardinality: metadata.targetCardinality || rel.targetCardinality || undefined,
+        mandatory: metadata.mandatory ?? rel.mandatory,
         management: metadata.management || rel.management,
       } : rel;
     });
@@ -3252,20 +3389,20 @@ export function generateStandaloneHtmlReport(
   const serviceGroups = uniqueFamilies.map((name, index) => {
     const groupTables = allTables.filter(table => tableFamilyFor(table) === name);
     const tableKeys = new Set(groupTables.map(table => getTableMetadataKey(table).toLowerCase()));
-    const groupRelationships = allRelationships.filter(rel => tableKeys.has(rel.sourceTable.toLowerCase()));
-    const crossServiceRelationships = groupRelationships.filter(rel => {
-      const target = allTables.find(table =>
-        getTableMetadataKey(table).toLowerCase() === rel.targetTable.toLowerCase() ||
-        table.name.toLowerCase() === rel.targetTable.toLowerCase()
-      );
-      return target ? tableFamilyFor(target) !== name : false;
-    }).length;
+    const outgoingRelationships = allRelationships.filter(rel => tableKeys.has(getRelSourceKey(rel)));
+    const incomingRelationships = allRelationships.filter(
+      rel => !tableKeys.has(getRelSourceKey(rel)) && tableKeys.has(getRelTargetKey(rel))
+    );
+    const connectedRelationships = [...outgoingRelationships, ...incomingRelationships];
+    const crossServiceRelationships = connectedRelationships.filter(
+      rel => !(tableKeys.has(getRelSourceKey(rel)) && tableKeys.has(getRelTargetKey(rel)))
+    ).length;
     return {
       name,
       index: index + 1,
       tables: groupTables,
       tableKeys,
-      relationshipCount: groupRelationships.length,
+      relationshipCount: connectedRelationships.length,
       spatialCount: groupTables.filter(isTableSpatial).length,
       crossServiceRelationships,
     };
@@ -3515,6 +3652,36 @@ export function generateStandaloneHtmlReport(
             </table>
           </div>` : '';
 
+    const currentTableKey = getTableMetadataKey(table).toLowerCase();
+    const tableOutgoingRels = allRelationships.filter(rel => getRelSourceKey(rel) === currentTableKey);
+    const tableIncomingRels = allRelationships.filter(
+      rel => getRelTargetKey(rel) === currentTableKey && getRelSourceKey(rel) !== currentTableKey
+    );
+    const tableRelCount = tableOutgoingRels.length + tableIncomingRels.length;
+
+    const tableRelationsStripHtml = (cfg.sections.relationships && tableRelCount > 0) ? `
+          <div class="table-rels-strip">
+            <span class="table-rels-label">${isFr ? `Relations (${tableRelCount})` : `Relationships (${tableRelCount})`} :</span>
+            ${tableOutgoingRels.map(rel => {
+              const targetTableObj = resolveTable(rel.targetTable);
+              const targetLabel = targetTableObj ? `${targetTableObj.name}.${rel.targetColumn}` : `${rel.targetTable}.${rel.targetColumn}`;
+              const cardText = rel.cardinality ? ` [${rel.cardinality}]` : '';
+              const inner = `FK ${escapeHtml(rel.sourceColumn)} &rarr; ${escapeHtml(targetLabel)}${escapeHtml(cardText)}`;
+              return targetTableObj
+                ? `<a class="table-rel-chip table-rel-out" href="#${escapeHtml(tableAnchorId(targetTableObj))}">${inner}</a>`
+                : `<span class="table-rel-chip table-rel-out">${inner}</span>`;
+            }).join('')}
+            ${tableIncomingRels.map(rel => {
+              const sourceTableObj = resolveTable(rel.sourceTable);
+              const sourceLabel = sourceTableObj ? `${sourceTableObj.name}.${rel.sourceColumn}` : `${rel.sourceTable}.${rel.sourceColumn}`;
+              const cardText = rel.cardinality ? ` [${rel.cardinality}]` : '';
+              const inner = `&larr; ${escapeHtml(sourceLabel)} &rarr; ${escapeHtml(rel.targetColumn)}${escapeHtml(cardText)}`;
+              return sourceTableObj
+                ? `<a class="table-rel-chip table-rel-in" href="#${escapeHtml(tableAnchorId(sourceTableObj))}">${inner}</a>`
+                : `<span class="table-rel-chip table-rel-in">${inner}</span>`;
+            }).join('')}
+          </div>` : '';
+
     return `
       <section class="table-card"
                id="${escapeHtml(tableAnchorId(table))}"
@@ -3536,6 +3703,8 @@ export function generateStandaloneHtmlReport(
           <div class="table-meta-row font-mono">
             <span><strong>${(table.columns || []).length}</strong> ${i18n.fieldsWord}</span>
             <span class="meta-sep">&bull;</span>
+            <span><strong>${tableRelCount}</strong> ${isFr ? (tableRelCount > 1 ? 'relations' : 'relation') : (tableRelCount !== 1 ? 'relationships' : 'relationship')}</span>
+            <span class="meta-sep">&bull;</span>
             <span><strong>${(table.estimatedRows || 0).toLocaleString()}</strong> ${i18n.recordsWord}</span>
             ${table.sizeFormatted ? `<span class="meta-sep">&bull;</span><span>${escapeHtml(table.sizeFormatted)}</span>` : ''}
             <span class="collapse-chevron" style="margin-left:6px; font-weight:700; opacity:0.6;">&#9662;</span>
@@ -3543,6 +3712,7 @@ export function generateStandaloneHtmlReport(
         </div>
         <div class="table-card-body">
           ${cfg.sections.tableDescription && table.comment ? `<p class="table-description">${escapeHtml(table.comment)}</p>` : ''}
+          ${tableRelationsStripHtml}
           ${profileBlockHtml}
           ${physicalBlockHtml}
         </div>
@@ -3559,7 +3729,7 @@ export function generateStandaloneHtmlReport(
           <div class="service-group-title">
             <h3>${escapeHtml(group.name)}</h3>
             <span class="svc-stats">${groupStats}${group.crossServiceRelationships
-              ? ` · ${group.crossServiceRelationships} ${isFr ? 'depuis d’autres services' : 'from other services'}`
+              ? ` · ${group.crossServiceRelationships} ${isFr ? 'liens inter-services' : 'cross-service links'}`
               : ''}</span>
           </div>
         </div>
@@ -3583,16 +3753,26 @@ export function generateStandaloneHtmlReport(
       <td class="font-mono text-muted">${rel.deleteRule ? `ON DELETE ${escapeHtml(rel.deleteRule)}` : rel.management === 'application' || rel.management === 'arcgis' || rel.constraintName.startsWith('manual_') ? (isFr ? 'Hors contrainte SQL' : 'No SQL constraint') : '—'}</td>
     </tr>
   `;
+  const allGroupedTableKeys = new Set(serviceGroups.flatMap(g => Array.from(g.tableKeys)));
   const relsHtml = allRelationships.length > 0
-    ? serviceGroups.map(group => {
-      const groupRelationships = allRelationships.filter(rel =>
-        group.tableKeys.has(rel.sourceTable.toLowerCase())
-      );
-      if (!groupRelationships.length) return '';
-      return `
-        <tr class="rel-svc-row"><td colspan="5">${escapeHtml(group.name)} — ${groupRelationships.length} ${isFr ? 'relation(s)' : 'relationship(s)'}</td></tr>
-        ${groupRelationships.map(renderRelationshipRow).join('\n')}`;
-    }).join('\n')
+    ? [
+        ...serviceGroups.map(group => {
+          const groupRelationships = allRelationships.filter(rel =>
+            group.tableKeys.has(getRelSourceKey(rel))
+          );
+          if (!groupRelationships.length) return '';
+          return `
+            <tr class="rel-svc-row"><td colspan="5">${escapeHtml(group.name)} — ${groupRelationships.length} ${isFr ? 'relation(s)' : 'relationship(s)'}</td></tr>
+            ${groupRelationships.map(renderRelationshipRow).join('\n')}`;
+        }),
+        (() => {
+          const ungroupedRels = allRelationships.filter(rel => !allGroupedTableKeys.has(getRelSourceKey(rel)));
+          if (!ungroupedRels.length) return '';
+          return `
+            <tr class="rel-svc-row"><td colspan="5">${isFr ? 'Autres relations' : 'Other relationships'} — ${ungroupedRels.length}</td></tr>
+            ${ungroupedRels.map(renderRelationshipRow).join('\n')}`;
+        })(),
+      ].join('\n')
     : `<tr><td colspan="5" class="text-center text-muted" style="padding: 24px;">${i18n.noRels}</td></tr>`;
 
   // Type breakdown cards
@@ -3642,11 +3822,11 @@ export function generateStandaloneHtmlReport(
           <ol>${group.tables.map(table => {
             const tableKey = getTableMetadataKey(table).toLowerCase();
             const parentCount = new Set(allRelationships
-              .filter(rel => rel.sourceTable.toLowerCase() === tableKey)
-              .map(rel => rel.targetTable.toLowerCase())).size;
+              .filter(rel => getRelSourceKey(rel) === tableKey)
+              .map(rel => getRelTargetKey(rel))).size;
             const childCount = new Set(allRelationships
-              .filter(rel => rel.targetTable.toLowerCase() === tableKey)
-              .map(rel => rel.sourceTable.toLowerCase())).size;
+              .filter(rel => getRelTargetKey(rel) === tableKey)
+              .map(rel => getRelSourceKey(rel))).size;
             const tableKind = isTableSpatial(table) ? (isFr ? 'Couche' : 'Layer') : (isFr ? 'Table' : 'Table');
             return `<li><a href="#${escapeHtml(tableAnchorId(table))}">${escapeHtml(table.schema || 'public')}.${escapeHtml(table.name)}</a>
               <span class="toc-tag">${tableKind} · ↑${parentCount} ↓${childCount}</span>
@@ -4423,6 +4603,43 @@ ${googleFontsLink}
       font-size: 0.9em;
       font-style: italic;
     }
+    .table-rels-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px 2px 16px;
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+    }
+    .table-rels-label {
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      font-size: 10px;
+    }
+    .table-rel-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 5px;
+      text-decoration: none;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      transition: background 0.15s ease;
+    }
+    .table-rel-out {
+      background: #F5F3FF;
+      color: #6D28D9;
+      border-color: #DDD6FE;
+    }
+    .table-rel-in {
+      background: #ECFDF5;
+      color: #047857;
+      border-color: #A7F3D0;
+    }
+    a.table-rel-chip:hover { filter: brightness(0.95); text-decoration: underline; }
 
     /* Fiche Par Table (Section 1) */
     .fiche-box {
@@ -5731,6 +5948,10 @@ export function generatePhysicalDataModelHtml(
 
   <script>
     const tablesData = ${tablesJson};
+    tablesData.forEach(t => {
+      t.initialX = t.x;
+      t.initialY = t.y;
+    });
     const relsData = ${relsJson};
 
     let scale = 0.95;
@@ -5830,6 +6051,147 @@ export function generatePhysicalDataModelHtml(
 
     let visibleTableNames = new Set(tablesData.map(t => t.id));
 
+    function isMpdFilterActive() {
+      const q = (document.getElementById('mpd-search-input')?.value || '').trim();
+      const serviceFilter = document.getElementById('mpd-comment-filter')?.value || 'all';
+      const schemaFilter = document.getElementById('mpd-schema-filter')?.value || 'all';
+      return serviceFilter !== 'all' || schemaFilter !== 'all' || Boolean(q);
+    }
+
+    function getVisibleTables() {
+      return tablesData.filter(t => visibleTableNames.has(t.id));
+    }
+
+    function orderTablesByConnectivity(list) {
+      if (list.length <= 2) return list.slice();
+      const idSet = new Set(list.map(t => t.id));
+      const adj = new Map();
+      list.forEach(t => adj.set(t.id, new Set()));
+      relsData.forEach(rel => {
+        if (idSet.has(rel.sourceTable) && idSet.has(rel.targetTable) && rel.sourceTable !== rel.targetTable) {
+          adj.get(rel.sourceTable)?.add(rel.targetTable);
+          adj.get(rel.targetTable)?.add(rel.sourceTable);
+        }
+      });
+
+      const byId = new Map(list.map(t => [t.id, t]));
+      const sortedSeeds = list.slice().sort((a, b) => (adj.get(b.id)?.size || 0) - (adj.get(a.id)?.size || 0));
+      const visited = new Set();
+      const ordered = [];
+
+      sortedSeeds.forEach(seed => {
+        if (visited.has(seed.id)) return;
+        const queue = [seed.id];
+        visited.add(seed.id);
+        while (queue.length > 0) {
+          const currId = queue.shift();
+          const tbl = byId.get(currId);
+          if (tbl) ordered.push(tbl);
+          const neighbors = Array.from(adj.get(currId) || [])
+            .filter(nid => !visited.has(nid))
+            .sort((a, b) => (adj.get(b)?.size || 0) - (adj.get(a)?.size || 0));
+          neighbors.forEach(nid => {
+            visited.add(nid);
+            queue.push(nid);
+          });
+        }
+      });
+      return ordered;
+    }
+
+    function fitVisibleTablesToViewport() {
+      const visible = getVisibleTables();
+      if (!visible.length) return;
+
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      visible.forEach(table => {
+        const card = document.getElementById('entity-' + table.id);
+        const w = table.width || (card ? card.offsetWidth : 340) || 340;
+        const h = (card && card.offsetHeight) ? card.offsetHeight : (58 + table.columns.length * 28 + 24);
+        if (table.x < minX) minX = table.x;
+        if (table.y < minY) minY = table.y;
+        if (table.x + w > maxX) maxX = table.x + w;
+        if (table.y + h > maxY) maxY = table.y + h;
+      });
+
+      if (!isFinite(minX)) return;
+      const vpW = Math.max(viewport.clientWidth || window.innerWidth || 1200, 320);
+      const vpH = Math.max(viewport.clientHeight || (window.innerHeight - 100) || 640, 260);
+      const boxW = Math.max(maxX - minX, 1);
+      const boxH = Math.max(maxY - minY, 1);
+      const pad = 36;
+      const fitScale = Math.min((vpW - pad * 2) / boxW, (vpH - pad * 2) / boxH, 1.0);
+      scale = Math.max(0.28, Math.min(fitScale, 1.0));
+      panX = Math.round((vpW - boxW * scale) / 2 - minX * scale);
+      panY = Math.round(Math.max(20, (vpH - boxH * scale) / 2 - minY * scale));
+      updateTransform();
+    }
+
+    function layoutVisibleTables(options) {
+      const opts = options || {};
+      const visible = getVisibleTables();
+      if (!visible.length) {
+        renderConnections();
+        return;
+      }
+
+      const compact = opts.compact !== false;
+      const ordered = orderTablesByConnectivity(visible);
+      const vpW = Math.max(viewport.clientWidth || window.innerWidth || 1200, 480);
+      const vpH = Math.max(viewport.clientHeight || (window.innerHeight - 100) || 640, 360);
+
+      const colGap = compact ? (ordered.length <= 6 ? 62 : 74) : 110;
+      const rowGap = compact ? 28 : 44;
+
+      let numCols = 2;
+      if (ordered.length === 1) {
+        numCols = 1;
+      } else if (ordered.length === 2) {
+        numCols = 2;
+      } else if (ordered.length <= 6) {
+        numCols = Math.min(ordered.length, 3);
+      } else {
+        const ratio = vpW / Math.max(vpH, 360);
+        numCols = Math.min(ordered.length, Math.min(5, Math.max(2, Math.round(Math.sqrt(ordered.length * ratio * 0.9)))));
+      }
+
+      const colHeights = new Array(numCols).fill(28);
+      const colMaxWidths = new Array(numCols).fill(0);
+      const placements = [];
+
+      ordered.forEach(table => {
+        let minCol = 0;
+        for (let c = 1; c < numCols; c++) {
+          if (colHeights[c] < colHeights[minCol]) minCol = c;
+        }
+        const card = document.getElementById('entity-' + table.id);
+        const w = table.width || (card ? card.offsetWidth : 340) || 340;
+        const h = (card && card.offsetHeight) ? card.offsetHeight : (58 + table.columns.length * 28 + 24);
+        placements.push({ table, card, col: minCol, y: colHeights[minCol], w, h });
+        colHeights[minCol] += h + rowGap;
+        if (w > colMaxWidths[minCol]) colMaxWidths[minCol] = w;
+      });
+
+      const colStartX = [32];
+      for (let c = 1; c < numCols; c++) {
+        colStartX[c] = colStartX[c - 1] + (colMaxWidths[c - 1] || 340) + colGap;
+      }
+
+      placements.forEach(item => {
+        item.table.x = colStartX[item.col];
+        item.table.y = item.y;
+        if (item.card) {
+          item.card.style.left = item.table.x + 'px';
+          item.card.style.top = item.table.y + 'px';
+        }
+      });
+
+      if (opts.fitView !== false) {
+        fitVisibleTablesToViewport();
+      }
+      renderConnections();
+    }
+
     function applyMpdFilters() {
       const q = (document.getElementById('mpd-search-input')?.value || '').trim().toLowerCase();
       const serviceFilter = document.getElementById('mpd-comment-filter')?.value || 'all';
@@ -5861,7 +6223,21 @@ export function generatePhysicalDataModelHtml(
       if (summaryEl) {
         summaryEl.textContent = \`\${visibleTableNames.size} / \${tablesData.length} ${isFr ? 'tables' : 'tables'} • \${activeRelsCount} ${isFr ? 'relations' : 'relations'}\`;
       }
-      renderConnections();
+
+      if (serviceFilter !== 'all' || schemaFilter !== 'all' || Boolean(q)) {
+        layoutVisibleTables({ compact: true, fitView: true });
+      } else {
+        tablesData.forEach(t => {
+          t.x = t.initialX;
+          t.y = t.initialY;
+          const card = document.getElementById('entity-' + t.id);
+          if (card) {
+            card.style.left = t.x + 'px';
+            card.style.top = t.y + 'px';
+          }
+        });
+        renderConnections();
+      }
     }
 
     function resetMpdFilters() {
@@ -5872,6 +6248,7 @@ export function generatePhysicalDataModelHtml(
       if (c) c.value = 'all';
       if (sc) sc.value = 'all';
       applyMpdFilters();
+      resetZoom();
     }
 
     // Render SVG connector lines
@@ -6108,33 +6485,9 @@ export function generatePhysicalDataModelHtml(
       renderConnections();
     }
 
-    // Reorganize all tables into non-overlapping columns
+    // Reorganize visible tables into compact non-overlapping columns and fit viewport
     function autoLayoutNoOverlap() {
-      const colGap = 130;
-      const rowGap = 50;
-      const numCols = Math.min(Math.max(Math.ceil(Math.sqrt(tablesData.length * 1.5)), 2), 4);
-      const colHeights = new Array(numCols).fill(40);
-
-      tablesData.forEach(table => {
-        let minCol = 0;
-        for (let c = 1; c < numCols; c++) {
-          if (colHeights[c] < colHeights[minCol]) minCol = c;
-        }
-
-        const card = document.getElementById('entity-' + table.id);
-        const w = table.width || (card ? card.offsetWidth : 340);
-        const h = card ? (card.offsetHeight || (46 + table.columns.length * 28 + 20)) : (46 + table.columns.length * 28 + 20);
-
-        table.x = 50 + minCol * (w + colGap);
-        table.y = colHeights[minCol];
-        colHeights[minCol] += h + rowGap;
-
-        if (card) {
-          card.style.left = table.x + 'px';
-          card.style.top = table.y + 'px';
-        }
-      });
-      renderConnections();
+      layoutVisibleTables({ compact: true, fitView: true });
     }
 
     // Canvas pan & zoom
@@ -6183,10 +6536,14 @@ export function generatePhysicalDataModelHtml(
       updateTransform();
     }
     function resetZoom() {
-      scale = 0.95;
-      panX = 40;
-      panY = 30;
-      updateTransform();
+      if (isMpdFilterActive()) {
+        fitVisibleTablesToViewport();
+      } else {
+        scale = 0.95;
+        panX = 40;
+        panY = 30;
+        updateTransform();
+      }
     }
 
     function toggleTheme() {

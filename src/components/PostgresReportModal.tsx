@@ -55,6 +55,8 @@ import {
   getTableMetadataKey,
   getColumnMetadataKey,
   getRelationshipMetadataKey,
+  createTableReferenceResolver,
+  collectEffectiveRelationships,
   HtmlReportConfig,
   HTML_REPORT_FONTS,
   createDefaultHtmlReportConfig
@@ -258,15 +260,15 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
       !excluded.has(`${table.schema || 'public'}.${table.name}`) &&
       !(htmlConfig.excludeTechnicalTables && !isBusinessTable(table))
     );
-    const tableNames = new Set(tables.flatMap(table => [
-      table.name.toLowerCase(),
-      `${table.schema || 'public'}.${table.name}`.toLowerCase(),
-    ]));
-    const relationshipMap = new Map<string, PostgresRelationship>();
-    for (const rel of [...(schema.relationships || []), ...htmlConfig.manualRelationships]) {
-      if (!tableNames.has(rel.sourceTable.toLowerCase()) || !tableNames.has(rel.targetTable.toLowerCase())) continue;
-      relationshipMap.set(`${rel.sourceTable}.${rel.sourceColumn}->${rel.targetTable}.${rel.targetColumn}`, rel);
-    }
+    const resolveTable = createTableReferenceResolver(tables);
+    const effectiveRelationships = collectEffectiveRelationships(
+      tables,
+      schema.relationships || [],
+      htmlConfig.manualRelationships || []
+    );
+    const scopedRelationships = effectiveRelationships.filter(
+      rel => Boolean(resolveTable(rel.sourceTable) && resolveTable(rel.targetTable))
+    );
     const dataTypesDistribution: Record<string, number> = {};
     for (const table of tables) {
       for (const column of table.columns || []) {
@@ -276,7 +278,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
     }
     return {
       tables,
-      relationships: Array.from(relationshipMap.values()).map(rel => {
+      relationships: scopedRelationships.map(rel => {
         const metadata = htmlConfig.relationshipMetadata[getRelationshipMetadataKey(rel)];
         return metadata ? {
           ...rel,
@@ -284,7 +286,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
           cardinality: (metadata.cardinality || rel.cardinality) as PostgresRelationship['cardinality'],
           sourceCardinality: metadata.sourceCardinality || rel.sourceCardinality,
           targetCardinality: metadata.targetCardinality || rel.targetCardinality,
-          mandatory: metadata.mandatory,
+          mandatory: metadata.mandatory ?? rel.mandatory,
           management: metadata.management || rel.management,
         } : rel;
       }),
@@ -499,17 +501,27 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
         };
       });
 
+      const effectiveRels = collectEffectiveRelationships(tables, rels);
+      const resolveParsedTable = createTableReferenceResolver(tables);
+      tables.forEach(table => {
+        const key = getTableMetadataKey(table).toLowerCase();
+        table.foreignKeys = effectiveRels.filter(rel => {
+          const src = resolveParsedTable(rel.sourceTable);
+          return src ? getTableMetadataKey(src).toLowerCase() === key : rel.sourceTable.toLowerCase() === table.name.toLowerCase();
+        });
+      });
+
       const formattedSchema: PostgresDatabaseSchema = {
         databaseName: parsed.databaseName || 'postgres_db',
         serverVersion: parsed.serverVersion || 'PostgreSQL 16+',
         generatedAt: parsed.generatedAt || new Date().toISOString(),
         tables,
-        relationships: rels,
+        relationships: effectiveRels,
         summary: {
           totalTables: tables.length,
           totalRecords: totalRec,
           totalColumns: totalCols,
-          totalRelationships: rels.length,
+          totalRelationships: effectiveRels.length,
           totalSpatialTables: totalSpatial,
           dataTypesDistribution: typeDist,
         },
@@ -673,9 +685,9 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
   const uniqueFamilies = useMemo(() => {
     const all = schema.tables || [];
     const f = new Set<string>();
-    all.forEach(t => f.add(classifyTableFamily(t, all, reportLang)));
+    all.forEach(t => f.add(classifyTableFamily(t, all, reportLang, htmlConfig.tableMetadata[getTableMetadataKey(t)]?.service)));
     return Array.from(f).sort();
-  }, [schema, reportLang]);
+  }, [schema, reportLang, htmlConfig.tableMetadata]);
 
   // Filtered tables for preview
   const filteredTables = useMemo(() => {
@@ -686,7 +698,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
     return all.filter(t => {
       if (selectedSchemaFilter !== 'all' && t.schema !== selectedSchemaFilter) return false;
 
-      const family = classifyTableFamily(t, all, reportLang);
+      const family = classifyTableFamily(t, all, reportLang, htmlConfig.tableMetadata[getTableMetadataKey(t)]?.service);
       if (selectedFamilyFilter !== 'all' && family !== selectedFamilyFilter) return false;
 
       const isBiz = isBusinessTable(t);
@@ -722,6 +734,7 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
   }, [
     schema,
     reportLang,
+    htmlConfig.tableMetadata,
     searchQuery,
     selectedSchemaFilter,
     selectedFamilyFilter,
@@ -753,9 +766,9 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
     const base = mpdBusinessOnly ? all.filter(isBusinessTable) : all;
     const q = mpdSearchQuery.toLowerCase().trim();
 
-    return base.filter(t => {
+    const filtered = base.filter(t => {
       if (selectedMpdSchemaFilter !== 'all' && t.schema !== selectedMpdSchemaFilter) return false;
-      const family = classifyTableFamily(t, all, reportLang);
+      const family = classifyTableFamily(t, all, reportLang, htmlConfig.tableMetadata[getTableMetadataKey(t)]?.service);
       if (selectedMpdFamilyFilter !== 'all' && family !== selectedMpdFamilyFilter) return false;
 
       if (!q) return true;
@@ -766,29 +779,71 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
       );
       return hitName || hitComment || hitCol;
     });
-  }, [schema, mpdBusinessOnly, mpdSearchQuery, selectedMpdFamilyFilter, selectedMpdSchemaFilter, reportLang]);
+
+    // Order connected tables together when filtering by Service/Schema/Search so related cards gather closely
+    if (selectedMpdFamilyFilter !== 'all' || selectedMpdSchemaFilter !== 'all' || q) {
+      const resolveFiltered = createTableReferenceResolver(filtered);
+      const adj = new Map<string, Set<string>>();
+      filtered.forEach(t => adj.set(getTableMetadataKey(t).toLowerCase(), new Set()));
+      collectEffectiveRelationships(all, schema.relationships || [], htmlConfig.manualRelationships || []).forEach(rel => {
+        const s = resolveFiltered(rel.sourceTable);
+        const tgt = resolveFiltered(rel.targetTable);
+        if (s && tgt) {
+          const sk = getTableMetadataKey(s).toLowerCase();
+          const tk = getTableMetadataKey(tgt).toLowerCase();
+          if (sk !== tk) {
+            adj.get(sk)?.add(tk);
+            adj.get(tk)?.add(sk);
+          }
+        }
+      });
+      const byKey = new Map(filtered.map(t => [getTableMetadataKey(t).toLowerCase(), t]));
+      const seeds = filtered.slice().sort((a, b) => {
+        const da = adj.get(getTableMetadataKey(a).toLowerCase())?.size || 0;
+        const db = adj.get(getTableMetadataKey(b).toLowerCase())?.size || 0;
+        return db - da;
+      });
+      const visited = new Set<string>();
+      const ordered: PostgresTableSchema[] = [];
+      for (const seed of seeds) {
+        const seedKey = getTableMetadataKey(seed).toLowerCase();
+        if (visited.has(seedKey)) continue;
+        const queue = [seedKey];
+        visited.add(seedKey);
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          const tbl = byKey.get(curr);
+          if (tbl) ordered.push(tbl);
+          const neighbors = Array.from(adj.get(curr) || [])
+            .filter(n => !visited.has(n))
+            .sort((a, b) => (adj.get(b)?.size || 0) - (adj.get(a)?.size || 0));
+          for (const n of neighbors) {
+            visited.add(n);
+            queue.push(n);
+          }
+        }
+      }
+      return ordered;
+    }
+
+    return filtered;
+  }, [schema, mpdBusinessOnly, mpdSearchQuery, selectedMpdFamilyFilter, selectedMpdSchemaFilter, reportLang, htmlConfig.tableMetadata, htmlConfig.manualRelationships]);
 
   const mpdRelationships = useMemo(() => {
-    const tableByReference = new Map<string, string | null>();
-    mpdTables.forEach(table => {
-      tableByReference.set(`${table.schema || 'public'}.${table.name}`.toLowerCase(), table.name);
-      const nameKey = table.name.toLowerCase();
-      tableByReference.set(nameKey, tableByReference.has(nameKey) ? null : table.name);
-    });
-    const resolve = (reference: string) => {
-      const normalized = reference.trim().replace(/^["']|["']$/g, '').toLowerCase();
-      const exact = tableByReference.get(normalized);
-      if (exact) return exact;
-      return tableByReference.get(normalized.split('.').pop() || normalized) || null;
-    };
-    return (schema.relationships || []).flatMap(relationship => {
-      const sourceTable = resolve(relationship.sourceTable);
-      const targetTable = resolve(relationship.targetTable);
-      return sourceTable && targetTable
-        ? [{ ...relationship, sourceTable, targetTable }]
+    const resolve = createTableReferenceResolver(mpdTables);
+    const effective = collectEffectiveRelationships(
+      mpdTables,
+      schema.relationships || [],
+      htmlConfig.manualRelationships || []
+    );
+    return effective.flatMap(relationship => {
+      const source = resolve(relationship.sourceTable);
+      const target = resolve(relationship.targetTable);
+      return source && target
+        ? [{ ...relationship, sourceTable: source.name, targetTable: target.name }]
         : [];
     });
-  }, [schema.relationships, mpdTables]);
+  }, [schema.relationships, htmlConfig.manualRelationships, mpdTables]);
 
   // Related tables for the selected table in MPD tab
   const mpdHighlightedRelations = useMemo(() => {
@@ -1364,9 +1419,17 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
               <div className="space-y-4">
                 {filteredTables.map((table, tIdx) => {
                   const isCollapsed = expandedTables[table.name] === false;
-                  const tableFamily = classifyTableFamily(table, schema.tables || [], reportLang);
+                  const tableFamily = classifyTableFamily(table, schema.tables || [], reportLang, htmlConfig.tableMetadata[getTableMetadataKey(table)]?.service);
                   const isBiz = isBusinessTable(table);
                   const spatialProvider = detectSpatialProvider(table);
+                  const resolveScoped = createTableReferenceResolver(dictionaryScope.tables);
+                  const currentTblKey = getTableMetadataKey(table).toLowerCase();
+                  const tableRelCount = dictionaryScope.relationships.filter(rel => {
+                    const s = resolveScoped(rel.sourceTable);
+                    const tgt = resolveScoped(rel.targetTable);
+                    return (s && getTableMetadataKey(s).toLowerCase() === currentTblKey) ||
+                      (tgt && getTableMetadataKey(tgt).toLowerCase() === currentTblKey);
+                  }).length;
 
                   return (
                     <div 
@@ -1421,6 +1484,8 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
 
                         <div className="flex items-center space-x-3 text-xs font-mono text-stone-400">
                           <span>{(table.columns || []).length} {isFr ? 'champs' : 'cols'}</span>
+                          <span>&bull;</span>
+                          <span className="text-purple-400 font-semibold">{tableRelCount} {isFr ? (tableRelCount > 1 ? 'relations' : 'relation') : (tableRelCount !== 1 ? 'relations' : 'relation')}</span>
                           <span>&bull;</span>
                           <span>{(table.estimatedRows || 0).toLocaleString()} {isFr ? 'lignes' : 'rows'}</span>
                           {table.sizeFormatted && (
@@ -1841,9 +1906,10 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                 </div>
               </div>
 
-              {/* In-app flexible non-overlapping container of Entity Cards */}
-              <div className="flex flex-wrap gap-4 items-start justify-start">
-                {mpdTables.map((table, tIdx) => {
+              {/* In-app flexible non-overlapping container of Entity Cards (compact masonry lanes when Service/filter active) */}
+              {(() => {
+                const isMpdFiltered = selectedMpdFamilyFilter !== 'all' || selectedMpdSchemaFilter !== 'all' || Boolean(mpdSearchQuery.trim());
+                const renderMpdCard = (table: PostgresTableSchema, tIdx: number) => {
                   const isSelected = selectedMpdTable === table.name;
                   const isLinkedToSelected = selectedMpdTable && mpdHighlightedRelations.some(
                     r => (r.sourceTable === table.name && r.targetTable === selectedMpdTable) ||
@@ -1852,15 +1918,17 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
 
                   const safeForeignKeys = mpdRelationships.filter(r => r.sourceTable === table.name);
                   const safeIncomingRels = mpdRelationships.filter(r => r.targetTable === table.name && r.sourceTable !== table.name);
-                  const tableService = classifyTableFamily(table, schema.tables || [], reportLang);
-                  const currentWidth = mpdCardWidth >= 900 
-                    ? '100%' 
-                    : `${tableWidthOverrides[table.name] || mpdCardWidth}px`;
+                  const tableService = classifyTableFamily(table, schema.tables || [], reportLang, htmlConfig.tableMetadata[getTableMetadataKey(table)]?.service);
+                  const currentWidth = mpdCardWidth >= 900
+                    ? '100%'
+                    : isMpdFiltered
+                      ? `${Math.min(tableWidthOverrides[table.name] || mpdCardWidth, 560)}px`
+                      : `${tableWidthOverrides[table.name] || mpdCardWidth}px`;
 
                   return (
                     <div
                       key={`mpd-table-${table.schema || 'public'}.${table.name}-${tIdx}`}
-                      style={{ width: currentWidth, maxWidth: '100%', boxSizing: 'border-box' }}
+                      style={{ width: isMpdFiltered && mpdCardWidth < 900 ? '100%' : currentWidth, maxWidth: currentWidth, boxSizing: 'border-box' }}
                       className={`rounded-lg border transition-all overflow-hidden flex flex-col shrink-0 ${
                         isSelected 
                           ? 'border-blue-500 ring-2 ring-blue-500/40 shadow-lg shadow-blue-950/40 bg-slate-900'
@@ -2038,8 +2106,38 @@ export const PostgresReportModal: React.FC<PostgresReportModalProps> = ({
                       )}
                     </div>
                   );
-                })}
-              </div>
+                };
+
+                if (isMpdFiltered && mpdCardWidth < 900 && mpdTables.length > 1) {
+                  const laneCount = Math.min(mpdTables.length, mpdCardWidth <= 360 ? 3 : 2);
+                  const lanes: Array<Array<{ table: PostgresTableSchema; idx: number }>> = Array.from({ length: laneCount }, () => []);
+                  const laneWeights = new Array(laneCount).fill(0);
+                  mpdTables.forEach((table, idx) => {
+                    let minLane = 0;
+                    for (let i = 1; i < laneCount; i++) {
+                      if (laneWeights[i] < laneWeights[minLane]) minLane = i;
+                    }
+                    lanes[minLane].push({ table, idx });
+                    laneWeights[minLane] += 4 + Math.min((table.columns || []).length, 10);
+                  });
+
+                  return (
+                    <div className="grid gap-2.5 items-start" style={{ gridTemplateColumns: `repeat(${laneCount}, minmax(0, 1fr))` }}>
+                      {lanes.map((lane, laneIdx) => (
+                        <div key={`mpd-lane-${laneIdx}`} className="flex flex-col gap-2.5 min-w-0">
+                          {lane.map(({ table, idx }) => renderMpdCard(table, idx))}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="flex flex-wrap gap-3 items-start justify-start">
+                    {mpdTables.map((table, tIdx) => renderMpdCard(table, tIdx))}
+                  </div>
+                );
+              })()}
 
               {/* Relationship Details Drawer if table selected */}
               {selectedMpdTable && (
