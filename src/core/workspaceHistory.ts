@@ -86,20 +86,86 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+const OVERSIZED_FEATURE_LIMIT = 100_000;
+const OVERSIZED_BYTE_LIMIT = 40 * 1024 * 1024;
+
+function isOversizedDataset(dataset: SpatialDataset | undefined): boolean {
+  if (!dataset) return false;
+  const count = dataset.featureCount || dataset.geojson?.features?.length || 0;
+  return count >= OVERSIZED_FEATURE_LIMIT || (dataset.sizeBytes || 0) >= OVERSIZED_BYTE_LIMIT;
+}
+
+export async function clearWorkspaceStorage(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  if (databasePromise) {
+    try {
+      const db = await databasePromise;
+      db.close();
+    } catch {
+      // ignore
+    }
+    databasePromise = null;
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(DATABASE_NAME);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+      window.setTimeout(resolve, 2000);
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export async function loadWorkspaceDatasets(): Promise<SpatialDataset[]> {
-  const database = await openDatabase();
-  const transaction = database.transaction([DATASET_STORE, META_STORE], 'readonly');
+  const database = await Promise.race([
+    openDatabase(),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Local workspace storage timed out.')), 4000)
+    ),
+  ]);
+
+  const transaction = database.transaction([DATASET_STORE, META_STORE], 'readwrite');
   const completed = transactionResult(transaction);
-  const recordsRequest = requestResult(
-    transaction.objectStore(DATASET_STORE).getAll() as IDBRequest<WorkspaceDatasetRecord[]>,
-  );
+  const datasetStore = transaction.objectStore(DATASET_STORE);
   const orderRequest = requestResult(
     transaction.objectStore(META_STORE).get('datasetOrder') as IDBRequest<WorkspaceMetadata | undefined>,
   );
-  const [records, order] = await Promise.all([recordsRequest, orderRequest]);
+
+  const recordsById = new Map<string, SpatialDataset>();
+  const oversizedIds: string[] = [];
+
+  await new Promise<void>((resolve, reject) => {
+    const cursorReq = datasetStore.openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      const record = cursor.value as WorkspaceDatasetRecord | undefined;
+      if (record?.id && record.dataset) {
+        if (isOversizedDataset(record.dataset)) {
+          oversizedIds.push(record.id);
+          cursor.delete();
+        } else {
+          recordsById.set(record.id, record.dataset);
+        }
+      }
+      cursor.continue();
+    };
+    cursorReq.onerror = () => reject(cursorReq.error || new Error('Could not scan local workspace storage.'));
+  });
+
+  const order = await orderRequest;
   await completed;
 
-  const recordsById = new Map(records.map((record) => [record.id, record.dataset]));
+  if (oversizedIds.length > 0) {
+    console.warn(`Skipped and cleared ${oversizedIds.length} oversized cached dataset(s) from IndexedDB.`);
+  }
+
   const orderedIds = order?.value || [];
   const ordered = orderedIds.flatMap((id) => {
     const dataset = recordsById.get(id);
@@ -150,6 +216,43 @@ function createVersion(
   };
 }
 
+function getMaxVersionsForDataset(dataset: SpatialDataset): number {
+  const count = dataset.featureCount || dataset.geojson?.features?.length || 0;
+  if (count >= 100_000 || dataset.sizeBytes >= 40 * 1024 * 1024) return 2;
+  if (count >= 25_000 || dataset.sizeBytes >= 10 * 1024 * 1024) return 5;
+  return MAX_DATASET_VERSIONS;
+}
+
+function parseRevisionFromVersionId(versionId: string): number {
+  const match = /::v(\d+)$/.exec(versionId);
+  return match ? Number(match[1]) : 0;
+}
+
+function pruneVersionKeys(
+  store: IDBObjectStore,
+  existingKeys: IDBValidKey[],
+  newVersion: DatasetVersion,
+  maxKeep: number,
+): void {
+  const entries = existingKeys.map((key) => {
+    const id = String(key);
+    return { id, revision: parseRevisionFromVersionId(id) };
+  });
+  entries.push({ id: newVersion.id, revision: newVersion.revision });
+  entries.sort((a, b) => b.revision - a.revision);
+
+  const keep = entries.slice(0, maxKeep);
+  if (newVersion.parentVersionId && !keep.some((entry) => entry.id === newVersion.parentVersionId)) {
+    const parent = entries.find((entry) => entry.id === newVersion.parentVersionId);
+    if (parent && keep.length > 0) keep[keep.length - 1] = parent;
+  }
+
+  const keepIds = new Set(keep.map((entry) => entry.id));
+  for (const key of existingKeys) {
+    if (!keepIds.has(String(key))) store.delete(key);
+  }
+}
+
 export async function persistWorkspaceTransition(
   previousDatasets: SpatialDataset[],
   nextDatasets: SpatialDataset[],
@@ -166,20 +269,38 @@ export async function persistWorkspaceTransition(
   for (const dataset of nextDatasets) {
     if (previousById.get(dataset.id) === dataset) continue;
 
-    const versionsRequest = versionStore.index('datasetId').getAll(dataset.id);
+    // Massive datasets (e.g. 340k+ row spreadsheets) crash browser/Electron tabs during
+    // double IndexedDB structured cloning; keep them in memory for the active session instead.
+    const rowCount = dataset.featureCount || dataset.geojson?.features?.length || 0;
+    if (rowCount >= 100_000 || dataset.sizeBytes >= 40 * 1024 * 1024) {
+      continue;
+    }
+
+    // Fetch only version keys instead of loading every historical GeoJSON copy into RAM
+    const versionKeysRequest = versionStore.index('datasetId').getAllKeys(dataset.id);
     const recordRequest = datasetStore.get(dataset.id);
-    let versions: DatasetVersion[] | undefined;
+    let versionKeys: IDBValidKey[] | undefined;
     let record: WorkspaceDatasetRecord | undefined;
     let recordLoaded = false;
 
     const saveVersion = () => {
-      if (!versions || !recordLoaded) return;
-      const currentVersionId = record?.currentVersionId
-        || versions.slice().sort((a, b) => b.revision - a.revision)[0]?.id
-        || null;
-      const version = createVersion(dataset, versions, currentVersionId, label);
+      if (!versionKeys || !recordLoaded) return;
+      const sortedIds = versionKeys
+        .map((key) => ({ id: String(key), revision: parseRevisionFromVersionId(String(key)) }))
+        .sort((a, b) => b.revision - a.revision);
+      const maxRevision = sortedIds[0]?.revision || 0;
+      const currentVersionId = record?.currentVersionId || sortedIds[0]?.id || null;
+      const version: DatasetVersion = {
+        id: `${dataset.id}::v${maxRevision + 1}`,
+        datasetId: dataset.id,
+        revision: maxRevision + 1,
+        createdAt: Date.now(),
+        label,
+        parentVersionId: currentVersionId,
+        dataset,
+      };
       versionStore.put(version);
-      pruneVersions(versionStore, versions, version);
+      pruneVersionKeys(versionStore, versionKeys, version, getMaxVersionsForDataset(dataset));
       datasetStore.put({
         id: dataset.id,
         dataset,
@@ -188,8 +309,8 @@ export async function persistWorkspaceTransition(
       } satisfies WorkspaceDatasetRecord);
     };
 
-    versionsRequest.onsuccess = () => {
-      versions = versionsRequest.result as DatasetVersion[];
+    versionKeysRequest.onsuccess = () => {
+      versionKeys = versionKeysRequest.result;
       saveVersion();
     };
     recordRequest.onsuccess = () => {

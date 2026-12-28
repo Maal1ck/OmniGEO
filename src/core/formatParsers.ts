@@ -26,11 +26,19 @@ export function extractSchemaFields(geojson: any): AttributeField[] {
     }
   > = {};
 
-  for (const f of features) {
-    const props = f?.properties || {};
-    for (const [k, v] of Object.entries(props)) {
-      if (!fieldStats[k]) {
-        fieldStats[k] = {
+  // Sample evenly across huge datasets so 340k+ row files don't allocate millions of Object.entries tuples
+  const maxSamples = 2000;
+  const step = features.length > maxSamples ? Math.max(1, Math.floor(features.length / maxSamples)) : 1;
+
+  for (let i = 0; i < features.length; i += step) {
+    const props = features[i]?.properties;
+    if (!props) continue;
+    for (const k in props) {
+      if (!Object.prototype.hasOwnProperty.call(props, k)) continue;
+      const v = props[k];
+      let stat = fieldStats[k];
+      if (!stat) {
+        stat = {
           sawNumber: false,
           sawString: false,
           sawBoolean: false,
@@ -38,8 +46,8 @@ export function extractSchemaFields(geojson: any): AttributeField[] {
           sawObject: false,
           samples: [],
         };
+        fieldStats[k] = stat;
       }
-      const stat = fieldStats[k];
       if (v !== undefined && v !== null) {
         if (stat.samples.length < 5) {
           stat.samples.push(v as any);
@@ -197,14 +205,20 @@ export function parseCSV(
 
   // If no spatial coordinates were found (or non-spatial requested), ingest all rows as an attribute table
   const isNonSpatial = forceNonSpatial || !coordCols || spatialFeatures.length === 0;
-  const features = isNonSpatial
-    ? data.map((row, idx) => ({
+  let features: any[];
+  if (isNonSpatial) {
+    features = new Array(data.length);
+    for (let idx = 0; idx < data.length; idx++) {
+      features[idx] = {
         type: 'Feature',
         id: idx + 1,
         geometry: null,
-        properties: row,
-      }))
-    : spatialFeatures;
+        properties: data[idx],
+      };
+    }
+  } else {
+    features = spatialFeatures;
+  }
 
   const geojson = {
     type: 'FeatureCollection',

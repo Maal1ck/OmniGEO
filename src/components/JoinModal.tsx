@@ -29,6 +29,10 @@ import {
   executeSpatialJoin, 
   JoinExecutionSummary 
 } from '../core/spatialJoinEngine';
+import {
+  executeAttributeJoinAsync,
+  executeSpatialJoinAsync,
+} from '../core/geoWorkerClient';
 import { useTheme } from '../core/theme';
 import { useI18n } from '../core/i18n';
 
@@ -154,7 +158,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
     }
   }, [targetDatasetId, sourceDatasetId]);
 
-  // Pre-calculate live match preview
+  // Pre-calculate live match preview on a fast sample so large datasets stay instant while typing/toggling
   const previewSummary = useMemo<JoinExecutionSummary | null>(() => {
     if (!targetDataset || !sourceDataset) return null;
 
@@ -169,10 +173,11 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           joinType: attributeJoinType,
           selectedSourceFields: Array.from(selectedSourceFields),
           prefix: fieldPrefix,
-          outputName: outputName || 'preview_join',
+          outputName: 'preview_join',
           caseSensitive,
           fuzzyMatching: fuzzyMatching && canUseFuzzyMatching,
           fuzzyThreshold,
+          previewMaxRows: 500,
         });
       } else {
         return executeSpatialJoin({
@@ -182,7 +187,8 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           joinType: spatialJoinType,
           selectedSourceFields: Array.from(selectedSourceFields),
           prefix: fieldPrefix,
-          outputName: outputName || 'preview_join',
+          outputName: 'preview_join',
+          previewMaxRows: 500,
         });
       }
     } catch {
@@ -202,8 +208,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
     spatialPredicate, 
     spatialJoinType, 
     selectedSourceFields, 
-    fieldPrefix, 
-    outputName
+    fieldPrefix,
   ]);
 
   if (!isOpen) return null;
@@ -250,11 +255,11 @@ export const JoinModal: React.FC<JoinModalProps> = ({
     setIsProcessing(true);
     setErrorMsg(null);
 
-    setTimeout(() => {
+    const runJoin = async () => {
       try {
         let result: JoinExecutionSummary;
         if (joinMode === 'attribute') {
-          result = executeAttributeJoin({
+          result = await executeAttributeJoinAsync({
             targetDataset,
             sourceDataset,
             targetKeyField,
@@ -268,7 +273,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             fuzzyThreshold,
           });
         } else {
-          result = executeSpatialJoin({
+          result = await executeSpatialJoinAsync({
             targetDataset,
             sourceDataset,
             predicate: spatialPredicate,
@@ -286,7 +291,9 @@ export const JoinModal: React.FC<JoinModalProps> = ({
         setIsProcessing(false);
         setErrorMsg(err instanceof Error ? err.message : String(err));
       }
-    }, 50);
+    };
+
+    void runJoin();
   };
 
   return (

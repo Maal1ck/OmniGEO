@@ -635,7 +635,9 @@ export function auditDatasetAttributes(dataset: SpatialDataset): DatasetAttribut
     const anomalies: AttributeCellAnomaly[] = [];
     if (isMajorityNumeric) {
       // Include numeric anomalies and any unparseable string outliers blocking Float/Double
-      anomalies.push(...numericAnomalies);
+      for (let i = 0; i < numericAnomalies.length; i++) {
+        anomalies.push(numericAnomalies[i]);
+      }
       for (const te of textEntries) {
         anomalies.push({
           featureIndex: te.featureIndex,

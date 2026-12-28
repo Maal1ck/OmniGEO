@@ -112,6 +112,19 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const finishReady = () => {
+      if (active && !workspaceReadyRef.current) {
+        workspaceReadyRef.current = true;
+        setWorkspaceReady(true);
+      }
+    };
+    const safetyTimer = window.setTimeout(() => {
+      if (active && !workspaceReadyRef.current) {
+        setWorkspaceStorageError('Local workspace storage took too long to respond; started with an empty workspace.');
+        finishReady();
+      }
+    }, 5000);
+
     loadWorkspaceDatasets()
       .then((savedDatasets) => {
         if (!active) return;
@@ -125,13 +138,12 @@ export default function App() {
         }
       })
       .finally(() => {
-        if (active) {
-          workspaceReadyRef.current = true;
-          setWorkspaceReady(true);
-        }
+        window.clearTimeout(safetyTimer);
+        finishReady();
       });
     return () => {
       active = false;
+      window.clearTimeout(safetyTimer);
     };
   }, []);
 

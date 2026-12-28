@@ -8,6 +8,7 @@ import { getCRSByCode } from './crsDefinitions';
 import { reprojectGeoJSON } from './crsEngine';
 import { computeGeoJSONBounds, detectGeometryType, validateDatasetGeometries } from './geometryValidation';
 import { extractSchemaFields } from './formatParsers';
+import { PackedRTree, SpatialIndexItem } from './spatialIndex';
 
 export type AttributeJoinType = 'left' | 'inner';
 export type SpatialPredicate = 'intersects' | 'within' | 'contains';
@@ -24,6 +25,7 @@ export interface AttributeJoinOptions {
   caseSensitive?: boolean;
   fuzzyMatching?: boolean;
   fuzzyThreshold?: number;
+  previewMaxRows?: number;
 }
 
 export interface SpatialJoinOptions {
@@ -34,6 +36,7 @@ export interface SpatialJoinOptions {
   selectedSourceFields: string[];
   prefix?: string;
   outputName: string;
+  previewMaxRows?: number;
 }
 
 export interface JoinExecutionSummary {
@@ -45,6 +48,7 @@ export interface JoinExecutionSummary {
   matchPercentage: number;
   addedFieldCount: number;
   sampleRows: Record<string, any>[];
+  isEstimate?: boolean;
 }
 
 /**
@@ -77,27 +81,58 @@ function getBigrams(value: string): Set<string> {
   return bigrams;
 }
 
-function levenshteinDistanceAtMost(left: string, right: string, maxDistance: number): number | null {
-  if (Math.abs(left.length - right.length) > maxDistance) return null;
+let levenshteinPrevBuf = new Int32Array(256);
+let levenshteinCurrBuf = new Int32Array(256);
 
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= left.length; i++) {
-    const current = [i];
-    let rowMinimum = i;
-    for (let j = 1; j <= right.length; j++) {
-      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
-      current[j] = Math.min(
-        current[j - 1] + 1,
-        previous[j] + 1,
-        previous[j - 1] + cost
-      );
-      rowMinimum = Math.min(rowMinimum, current[j]);
-    }
-    if (rowMinimum > maxDistance) return null;
-    previous = current;
+function levenshteinDistanceAtMost(left: string, right: string, maxDistance: number): number | null {
+  const m = left.length;
+  const n = right.length;
+  if (Math.abs(m - n) > maxDistance) return null;
+  if (m === 0) return n <= maxDistance ? n : null;
+  if (n === 0) return m <= maxDistance ? m : null;
+
+  const needed = n + 1;
+  if (levenshteinPrevBuf.length < needed) {
+    const newLen = Math.max(needed, levenshteinPrevBuf.length * 2);
+    levenshteinPrevBuf = new Int32Array(newLen);
+    levenshteinCurrBuf = new Int32Array(newLen);
   }
 
-  return previous[right.length] <= maxDistance ? previous[right.length] : null;
+  let previous = levenshteinPrevBuf;
+  let current = levenshteinCurrBuf;
+  for (let j = 0; j <= n; j++) previous[j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    current[0] = i;
+    let rowMinimum = i;
+    const leftCode = left.charCodeAt(i - 1);
+    const start = Math.max(1, i - maxDistance);
+    const end = Math.min(n, i + maxDistance);
+
+    if (start > 1) {
+      current[start - 1] = maxDistance + 1;
+    }
+    for (let j = start; j <= end; j++) {
+      const cost = leftCode === right.charCodeAt(j - 1) ? 0 : 1;
+      let val = previous[j - 1] + cost;
+      const ins = current[j - 1] + 1;
+      const del = previous[j] + 1;
+      if (ins < val) val = ins;
+      if (del < val) val = del;
+      current[j] = val;
+      if (val < rowMinimum) rowMinimum = val;
+    }
+    if (end < n) {
+      current[end + 1] = maxDistance + 1;
+    }
+    if (rowMinimum > maxDistance) return null;
+
+    const tmp = previous;
+    previous = current;
+    current = tmp;
+  }
+
+  return previous[n] <= maxDistance ? previous[n] : null;
 }
 
 function normalizeComparableValue(value: unknown): string {
@@ -154,9 +189,12 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
     caseSensitive = false,
     fuzzyMatching = false,
     fuzzyThreshold = 0.85,
+    previewMaxRows,
   } = options;
 
-  const targetFeatures = targetDataset.geojson?.features || [];
+  const allTargetFeatures = targetDataset.geojson?.features || [];
+  const isEstimate = Boolean(previewMaxRows && allTargetFeatures.length > previewMaxRows);
+  const targetFeatures = isEstimate ? allTargetFeatures.slice(0, previewMaxRows) : allTargetFeatures;
   const sourceFeatures = sourceDataset.geojson?.features || [];
   const targetKeyIsText = targetDataset.fields.find(field => field.name === targetKeyField)?.type === 'string';
   const sourceKeyIsText = sourceDataset.fields.find(field => field.name === sourceKeyField)?.type === 'string';
@@ -254,7 +292,12 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
             sourceKeyField
           ),
         }));
-        const highestSharedMatches = Math.max(...rankedRows.map(row => row.sharedValueMatches));
+        let highestSharedMatches = -Infinity;
+        for (let r = 0; r < rankedRows.length; r++) {
+          if (rankedRows[r].sharedValueMatches > highestSharedMatches) {
+            highestSharedMatches = rankedRows[r].sharedValueMatches;
+          }
+        }
         const bestRowsByContext = rankedRows.filter(row => row.sharedValueMatches === highestSharedMatches);
         if (highestSharedMatches > 0 && bestRowsByContext.length === 1) {
           matchingSourceProps = bestRowsByContext[0].properties;
@@ -303,14 +346,18 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
 
   const isTargetNonSpatial = Boolean(targetDataset.isNonSpatial || targetDataset.geometryType === 'Unknown');
   const detectedCRS = targetDataset.detectedCRS || getCRSByCode('EPSG:4326')!;
-  const bounds: [number, number, number, number] = isTargetNonSpatial
-    ? [0, 0, 0, 0]
+  const bounds: [number, number, number, number] = isEstimate || isTargetNonSpatial
+    ? (targetDataset.bounds || [0, 0, 0, 0])
     : computeGeoJSONBounds(geojson);
-  let fields = extractSchemaFields(geojson);
+  let fields = isEstimate
+    ? [...targetDataset.fields]
+    : extractSchemaFields(geojson);
   if (fields.length === 0) {
     fields = [...targetDataset.fields];
   }
-  const validationIssues = isTargetNonSpatial ? [] : validateDatasetGeometries(geojson, detectedCRS.code);
+  const validationIssues = isEstimate || isTargetNonSpatial
+    ? []
+    : validateDatasetGeometries(geojson, detectedCRS.code);
 
   const cleanName = outputName.trim() || `${targetDataset.name}_joined_${sourceDataset.name}`;
   const newDataset: SpatialDataset = {
@@ -319,7 +366,7 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
     originalFileName: isTargetNonSpatial ? `${cleanName}.csv` : `${cleanName}.geojson`,
     format: isTargetNonSpatial ? targetDataset.format : 'geojson',
     sizeBytes: targetDataset.sizeBytes + Math.round(sourceDataset.sizeBytes * 0.4),
-    featureCount: joinedFeatures.length,
+    featureCount: isEstimate ? allTargetFeatures.length : joinedFeatures.length,
     geometryType: isTargetNonSpatial ? 'Unknown' : targetDataset.geometryType,
     detectedCRS,
     crsStatus: isTargetNonSpatial ? 'verified' : (targetDataset.crsStatus || 'verified'),
@@ -338,13 +385,14 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
 
   return {
     dataset: newDataset,
-    targetCount,
+    targetCount: isEstimate ? allTargetFeatures.length : targetCount,
     matchedCount,
     fuzzyMatchedCount,
-    unmatchedCount,
+    unmatchedCount: isEstimate ? Math.max(0, targetCount - matchedCount) : unmatchedCount,
     matchPercentage,
     addedFieldCount: selectedSourceFields.length,
     sampleRows,
+    isEstimate,
   };
 }
 
@@ -436,13 +484,19 @@ function bboxesOverlap(b1: [number, number, number, number], b2: [number, number
 }
 
 /**
- * Evaluates spatial relationship between target feature and join feature
+ * Evaluates spatial relationship between target feature and join feature with optional precomputed bounding boxes.
  */
-function testSpatialPredicate(targetGeom: any, sourceGeom: any, predicate: SpatialPredicate): boolean {
+function testSpatialPredicate(
+  targetGeom: any,
+  sourceGeom: any,
+  predicate: SpatialPredicate,
+  precomputedTargetBBox?: [number, number, number, number],
+  precomputedSourceBBox?: [number, number, number, number]
+): boolean {
   if (!targetGeom || !sourceGeom) return false;
 
-  const targetBBox = getGeometryBBox(targetGeom);
-  const sourceBBox = getGeometryBBox(sourceGeom);
+  const targetBBox = precomputedTargetBBox || getGeometryBBox(targetGeom);
+  const sourceBBox = precomputedSourceBBox || getGeometryBBox(sourceGeom);
   if (!targetBBox || !sourceBBox || !bboxesOverlap(targetBBox, sourceBBox)) {
     return false;
   }
@@ -505,6 +559,7 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
     selectedSourceFields,
     prefix = '',
     outputName,
+    previewMaxRows,
   } = options;
 
   let targetGeoJSON = targetDataset.geojson;
@@ -515,21 +570,46 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
   const sourceCRS = sourceDataset.detectedCRS?.code || 'EPSG:4326';
   if (targetCRS !== sourceCRS) {
     try {
-      sourceGeoJSON = reprojectGeoJSON(sourceGeoJSON, sourceCRS, targetCRS);
+      const reprojected = reprojectGeoJSON(sourceGeoJSON, sourceCRS, targetCRS);
+      if (reprojected?.geojson) {
+        sourceGeoJSON = reprojected.geojson;
+      }
     } catch (e) {
       console.warn('Could not reproject source layer for spatial join; proceeding with native coordinates:', e);
     }
   }
 
-  const targetFeatures = targetGeoJSON?.features || [];
+  const allTargetFeatures = targetGeoJSON?.features || [];
+  const isEstimate = Boolean(previewMaxRows && allTargetFeatures.length > previewMaxRows);
+  const targetFeatures = isEstimate ? allTargetFeatures.slice(0, previewMaxRows) : allTargetFeatures;
   const sourceFeatures = sourceGeoJSON?.features || [];
 
-  // Precompute bounding boxes for source features
-  const indexedSource = sourceFeatures.map((sf: any) => ({
-    feature: sf,
-    bbox: getGeometryBBox(sf.geometry),
-    properties: sf.properties || {},
-  })).filter((s: any) => s.bbox !== null);
+  // Precompute bounding boxes and bulk-load a packed STR R-tree for O((N + M) log M) queries
+  const indexedSource: Array<{
+    feature: any;
+    bbox: [number, number, number, number];
+    properties: Record<string, any>;
+  }> = [];
+  const rtreeItems: SpatialIndexItem[] = [];
+  for (let sIdx = 0; sIdx < sourceFeatures.length; sIdx++) {
+    const sf = sourceFeatures[sIdx];
+    const bbox = getGeometryBBox(sf?.geometry);
+    if (!bbox) continue;
+    const entryIndex = indexedSource.length;
+    indexedSource.push({
+      feature: sf,
+      bbox,
+      properties: sf.properties || {},
+    });
+    rtreeItems.push({
+      minX: bbox[0],
+      minY: bbox[1],
+      maxX: bbox[2],
+      maxY: bbox[3],
+      index: entryIndex,
+    });
+  }
+  const sourceIndex = new PackedRTree(rtreeItems);
 
   const joinedFeatures: any[] = [];
   let matchedCount = 0;
@@ -542,15 +622,21 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
 
     let matchingSourceProps: Record<string, any> | null = null;
 
-    if (targetBBox) {
-      for (const src of indexedSource) {
-        if (bboxesOverlap(targetBBox, src.bbox)) {
-          if (testSpatialPredicate(targetGeom, src.feature.geometry, predicate)) {
+    if (targetBBox && sourceIndex.size > 0) {
+      sourceIndex.searchSome(
+        targetBBox[0],
+        targetBBox[1],
+        targetBBox[2],
+        targetBBox[3],
+        (entryIndex) => {
+          const src = indexedSource[entryIndex];
+          if (testSpatialPredicate(targetGeom, src.feature.geometry, predicate, targetBBox, src.bbox)) {
             matchingSourceProps = src.properties;
-            break; // 1-to-1 match
+            return true; // 1-to-1 match; stop searching
           }
+          return false;
         }
-      }
+      );
     }
 
     if (matchingSourceProps) {
@@ -563,17 +649,15 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
         ...tf,
         properties: targetProps,
       });
-    } else {
-      if (joinType === 'left') {
-        for (const field of selectedSourceFields) {
-          const outName = prefix ? `${prefix}${field}` : field;
-          targetProps[outName] = null;
-        }
-        joinedFeatures.push({
-          ...tf,
-          properties: targetProps,
-        });
+    } else if (joinType === 'left') {
+      for (const field of selectedSourceFields) {
+        const outName = prefix ? `${prefix}${field}` : field;
+        targetProps[outName] = null;
       }
+      joinedFeatures.push({
+        ...tf,
+        properties: targetProps,
+      });
     }
   }
 
@@ -587,9 +671,9 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
   };
 
   const detectedCRS = targetDataset.detectedCRS || getCRSByCode('EPSG:4326')!;
-  const bounds = computeGeoJSONBounds(geojson);
-  const fields = extractSchemaFields(geojson);
-  const validationIssues = validateDatasetGeometries(geojson, detectedCRS.code);
+  const bounds = isEstimate ? (targetDataset.bounds || [0, 0, 0, 0]) : computeGeoJSONBounds(geojson);
+  const fields = isEstimate ? [...targetDataset.fields] : extractSchemaFields(geojson);
+  const validationIssues = isEstimate ? [] : validateDatasetGeometries(geojson, detectedCRS.code);
 
   const cleanName = outputName.trim() || `${targetDataset.name}_spatial_${sourceDataset.name}`;
   const newDataset: SpatialDataset = {
@@ -598,7 +682,7 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
     originalFileName: `${cleanName}.geojson`,
     format: 'geojson',
     sizeBytes: targetDataset.sizeBytes + Math.round(sourceDataset.sizeBytes * 0.4),
-    featureCount: joinedFeatures.length,
+    featureCount: isEstimate ? allTargetFeatures.length : joinedFeatures.length,
     geometryType: targetDataset.geometryType,
     detectedCRS,
     crsStatus: 'verified',
@@ -614,12 +698,13 @@ export function executeSpatialJoin(options: SpatialJoinOptions): JoinExecutionSu
 
   return {
     dataset: newDataset,
-    targetCount,
+    targetCount: isEstimate ? allTargetFeatures.length : targetCount,
     matchedCount,
     fuzzyMatchedCount: 0,
     unmatchedCount,
     matchPercentage,
     addedFieldCount: selectedSourceFields.length,
     sampleRows,
+    isEstimate,
   };
 }

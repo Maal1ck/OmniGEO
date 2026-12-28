@@ -239,6 +239,88 @@ function evaluateRuleOnRow(
   return evaluateSingleValue(props[rule.field], rule.operator, rule.value, caseSensitive, fuzzyThreshold);
 }
 
+interface CompiledFilterRule {
+  field: string;
+  operator: FilterOperator;
+  rawValue: string;
+  normalizedValue: string;
+  numericValue: number;
+  hasNumericValue: boolean;
+  regex: RegExp | null;
+}
+
+function evaluateCompiledValue(
+  rawCellVal: unknown,
+  rule: CompiledFilterRule,
+  caseSensitive: boolean,
+  fuzzyThreshold: number
+): boolean {
+  const isEmpty =
+    rawCellVal === null ||
+    rawCellVal === undefined ||
+    String(rawCellVal).trim() === '';
+
+  if (rule.operator === 'is_empty') return isEmpty;
+  if (rule.operator === 'is_not_empty') return !isEmpty;
+
+  switch (rule.operator) {
+    case 'contains':
+      return normalizeText(rawCellVal, caseSensitive).includes(rule.normalizedValue);
+    case 'not_contains':
+      return !normalizeText(rawCellVal, caseSensitive).includes(rule.normalizedValue);
+    case 'equals': {
+      if (!isEmpty && rule.hasNumericValue) {
+        const numCell = Number(rawCellVal);
+        if (Number.isFinite(numCell)) return numCell === rule.numericValue;
+      }
+      return normalizeText(rawCellVal, caseSensitive) === rule.normalizedValue;
+    }
+    case 'exact_equals': {
+      const cell = String(rawCellVal ?? '');
+      return caseSensitive
+        ? cell === rule.rawValue
+        : cell.toLowerCase() === rule.rawValue.toLowerCase();
+    }
+    case 'not_equals': {
+      if (!isEmpty && rule.hasNumericValue) {
+        const numCell = Number(rawCellVal);
+        if (Number.isFinite(numCell)) return numCell !== rule.numericValue;
+      }
+      return normalizeText(rawCellVal, caseSensitive) !== rule.normalizedValue;
+    }
+    case 'starts_with':
+      return normalizeText(rawCellVal, caseSensitive).startsWith(rule.normalizedValue);
+    case 'ends_with':
+      return normalizeText(rawCellVal, caseSensitive).endsWith(rule.normalizedValue);
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      if (isEmpty || rule.rawValue.trim() === '') return false;
+      if (rule.hasNumericValue) {
+        const numCell = Number(rawCellVal);
+        if (Number.isFinite(numCell)) {
+          if (rule.operator === 'gt') return numCell > rule.numericValue;
+          if (rule.operator === 'gte') return numCell >= rule.numericValue;
+          if (rule.operator === 'lt') return numCell < rule.numericValue;
+          return numCell <= rule.numericValue;
+        }
+      }
+      const cellText = normalizeText(rawCellVal, caseSensitive);
+      if (rule.operator === 'gt') return cellText > rule.normalizedValue;
+      if (rule.operator === 'gte') return cellText >= rule.normalizedValue;
+      if (rule.operator === 'lt') return cellText < rule.normalizedValue;
+      return cellText <= rule.normalizedValue;
+    }
+    case 'regex':
+      return rule.regex ? rule.regex.test(String(rawCellVal ?? '')) : false;
+    case 'fuzzy':
+      return computeFuzzySimilarity(rule.rawValue, String(rawCellVal ?? ''), caseSensitive) >= fuzzyThreshold;
+    default:
+      return true;
+  }
+}
+
 /**
  * Evaluates global search, multi-rule filter engine, and column sorting against a list of GeoJSON features.
  * Returns the ordered array of matching 0-based row indices from the original `features` array.
@@ -262,13 +344,49 @@ export function queryAndSortFeatureIndices(
 
   const queryTrimmed = globalSearch.trim();
   const normalizedQuery = normalizeText(queryTrimmed, caseSensitive);
-  const activeRules = rules.filter(
-    r =>
-      r.operator === 'is_empty' ||
-      r.operator === 'is_not_empty' ||
-      r.operator === 'exact_equals' ||
-      r.value.trim() !== ''
-  );
+  const schemaFieldNames = fields.length > 0 ? fields.map(f => f.name) : null;
+  const globalCandidateFields =
+    searchColumn && searchColumn !== '__all__' ? [searchColumn] : schemaFieldNames;
+
+  // Precompile rules, normalized strings, numeric values, and RegExp objects once outside the row loop
+  const compiledRules: CompiledFilterRule[] = [];
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    if (
+      r.operator !== 'is_empty' &&
+      r.operator !== 'is_not_empty' &&
+      r.operator !== 'exact_equals' &&
+      r.value.trim() === ''
+    ) {
+      continue;
+    }
+    let regex: RegExp | null = null;
+    if (r.operator === 'regex' && r.value) {
+      try {
+        regex = new RegExp(r.value, caseSensitive ? '' : 'i');
+      } catch {
+        regex = null;
+      }
+    }
+    const trimmed = r.value.trim();
+    const numericValue = Number(r.value);
+    compiledRules.push({
+      field: r.field,
+      operator: r.operator,
+      rawValue: r.value,
+      normalizedValue: normalizeText(r.value, caseSensitive),
+      numericValue,
+      hasNumericValue: trimmed !== '' && Number.isFinite(numericValue),
+      regex,
+    });
+  }
+
+  // Fast path: when no search, rules, or sorting are active, avoid touching 340k+ feature.properties objects
+  if (queryTrimmed === '' && compiledRules.length === 0 && !sortField) {
+    const allIndices = new Array<number>(features.length);
+    for (let i = 0; i < features.length; i++) allIndices[i] = i;
+    return allIndices;
+  }
 
   const matchingIndices: number[] = [];
 
@@ -277,37 +395,54 @@ export function queryAndSortFeatureIndices(
 
     // 1. Global search check
     if (queryTrimmed !== '') {
-      const candidateFields =
-        searchColumn && searchColumn !== '__all__'
-          ? [searchColumn]
-          : fields.length > 0
-          ? fields.map(f => f.name)
-          : Object.keys(props);
-
-      const matchesGlobal = candidateFields.some(colName => {
-        const rawVal = props[colName];
-        if (rawVal === null || rawVal === undefined) return false;
+      const candidateFields = globalCandidateFields || Object.keys(props);
+      let matchesGlobal = false;
+      for (let f = 0; f < candidateFields.length; f++) {
+        const rawVal = props[candidateFields[f]];
+        if (rawVal === null || rawVal === undefined) continue;
         const text = normalizeText(rawVal, caseSensitive);
-        if (text.includes(normalizedQuery)) return true;
-        if (fuzzySearch) {
-          return computeFuzzySimilarity(queryTrimmed, String(rawVal), caseSensitive) >= fuzzyThreshold;
+        if (text.includes(normalizedQuery)) {
+          matchesGlobal = true;
+          break;
         }
-        return false;
-      });
-
+        if (fuzzySearch && computeFuzzySimilarity(queryTrimmed, String(rawVal), caseSensitive) >= fuzzyThreshold) {
+          matchesGlobal = true;
+          break;
+        }
+      }
       if (!matchesGlobal) continue;
     }
 
     // 2. Advanced rules check
-    if (activeRules.length > 0) {
-      const ruleMatches =
-        ruleLogic === 'AND'
-          ? activeRules.every(rule =>
-              evaluateRuleOnRow(props, fields, rule, caseSensitive, fuzzyThreshold)
-            )
-          : activeRules.some(rule =>
-              evaluateRuleOnRow(props, fields, rule, caseSensitive, fuzzyThreshold)
+    if (compiledRules.length > 0) {
+      let ruleMatches = ruleLogic === 'AND';
+      for (let r = 0; r < compiledRules.length; r++) {
+        const rule = compiledRules[r];
+        let matched: boolean;
+        if (rule.field === '__any__') {
+          const fieldNames = schemaFieldNames || Object.keys(props);
+          if (rule.operator === 'not_contains' || rule.operator === 'not_equals') {
+            matched = fieldNames.every(name =>
+              evaluateCompiledValue(props[name], rule, caseSensitive, fuzzyThreshold)
             );
+          } else {
+            matched = fieldNames.some(name =>
+              evaluateCompiledValue(props[name], rule, caseSensitive, fuzzyThreshold)
+            );
+          }
+        } else {
+          matched = evaluateCompiledValue(props[rule.field], rule, caseSensitive, fuzzyThreshold);
+        }
+
+        if (ruleLogic === 'AND' && !matched) {
+          ruleMatches = false;
+          break;
+        }
+        if (ruleLogic === 'OR' && matched) {
+          ruleMatches = true;
+          break;
+        }
+      }
       if (!ruleMatches) continue;
     }
 
@@ -317,6 +452,8 @@ export function queryAndSortFeatureIndices(
   // 3. Column sorting
   if (sortField) {
     const dirMultiplier = sortDirection === 'asc' ? 1 : -1;
+    const isLarge = matchingIndices.length > 5000;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
     matchingIndices.sort((aIdx, bIdx) => {
       const aVal = features[aIdx]?.properties?.[sortField];
       const bVal = features[bIdx]?.properties?.[sortField];
@@ -327,19 +464,18 @@ export function queryAndSortFeatureIndices(
       if (aEmpty) return 1; // Always push nulls to the bottom
       if (bEmpty) return -1;
 
+      if (typeof aVal === 'number' && typeof bVal === 'number') {
+        return aVal === bVal ? aIdx - bIdx : (aVal - bVal) * dirMultiplier;
+      }
       const aNum = Number(aVal);
       const bNum = Number(bVal);
-      if (typeof aVal === 'number' && typeof bVal === 'number') {
-        return (aVal - bVal) * dirMultiplier;
-      }
       if (Number.isFinite(aNum) && Number.isFinite(bNum) && String(aVal).trim() !== '' && String(bVal).trim() !== '') {
         if (aNum !== bNum) return (aNum - bNum) * dirMultiplier;
       }
 
-      const cmp = String(aVal).localeCompare(String(bVal), undefined, {
-        numeric: true,
-        sensitivity: 'base',
-      });
+      const aStr = String(aVal);
+      const bStr = String(bVal);
+      const cmp = isLarge ? (aStr < bStr ? -1 : aStr > bStr ? 1 : 0) : collator.compare(aStr, bStr);
       return cmp !== 0 ? cmp * dirMultiplier : aIdx - bIdx;
     });
   }
@@ -437,8 +573,21 @@ export async function exportFeatureSubset(
     }
     case 'geojson':
     default: {
-      const jsonStr = JSON.stringify(workingGeoJSON, null, 2);
-      outputBlob = new Blob([jsonStr], { type: 'application/geo+json;charset=utf-8' });
+      if (subsetFeatures.length > 5000) {
+        // Stream chunks directly into Blob parts to stay under V8 max string length limits
+        const parts: string[] = ['{"type":"FeatureCollection","features":['];
+        const chunkSize = 1000;
+        for (let i = 0; i < subsetFeatures.length; i += chunkSize) {
+          const slice = subsetFeatures.slice(i, i + chunkSize);
+          const serialized = slice.map(f => JSON.stringify(f)).join(',');
+          parts.push(i === 0 ? serialized : `,${serialized}`);
+        }
+        parts.push(']}');
+        outputBlob = new Blob(parts, { type: 'application/geo+json;charset=utf-8' });
+      } else {
+        const jsonStr = JSON.stringify(workingGeoJSON, null, 2);
+        outputBlob = new Blob([jsonStr], { type: 'application/geo+json;charset=utf-8' });
+      }
       break;
     }
   }

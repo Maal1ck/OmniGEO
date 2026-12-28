@@ -63,8 +63,24 @@ export function computeGeoJSONBounds(geojson: any): [number, number, number, num
   }
 
   const features = geojson?.features || (geojson?.type === 'Feature' ? [geojson] : []);
-  for (const f of features) {
-    processGeometry(f?.geometry);
+  for (let i = 0; i < features.length; i++) {
+    const geom = features[i]?.geometry;
+    if (!geom) continue;
+    if (geom.type === 'Point') {
+      const coords = geom.coordinates;
+      if (coords && typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+        const x = coords[0];
+        const y = coords[1];
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    } else {
+      processGeometry(geom);
+    }
   }
 
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
@@ -152,6 +168,15 @@ export function validateDatasetGeometries(
     const { type, coordinates } = geometry;
     if (!coordinates || !Array.isArray(coordinates) || coordinates.length === 0) {
       emptyGeometryCount++;
+      return;
+    }
+
+    if (type === 'Point') {
+      if (typeof coordinates[0] !== 'number' || typeof coordinates[1] !== 'number' || !Number.isFinite(coordinates[0]) || !Number.isFinite(coordinates[1])) {
+        nanCoordCount++;
+      } else if (isWgs84 && (coordinates[0] < -180.5 || coordinates[0] > 180.5 || coordinates[1] < -90.5 || coordinates[1] > 90.5)) {
+        outOfBoundsCount++;
+      }
       return;
     }
 

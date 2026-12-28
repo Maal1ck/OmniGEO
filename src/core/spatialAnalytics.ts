@@ -348,9 +348,17 @@ export function computeFieldAggregation(
         ? Math.round((data.values.reduce((a, b) => a + b, 0) / data.values.length) * 100) / 100 
         : 0;
     } else if (metric === 'min') {
-      resultVal = data.values.length > 0 ? Math.min(...data.values) : 0;
+      let minVal = Infinity;
+      for (let i = 0; i < data.values.length; i++) {
+        if (data.values[i] < minVal) minVal = data.values[i];
+      }
+      resultVal = data.values.length > 0 ? minVal : 0;
     } else if (metric === 'max') {
-      resultVal = data.values.length > 0 ? Math.max(...data.values) : 0;
+      let maxVal = -Infinity;
+      for (let i = 0; i < data.values.length; i++) {
+        if (data.values[i] > maxVal) maxVal = data.values[i];
+      }
+      resultVal = data.values.length > 0 ? maxVal : 0;
     }
 
     const percentOfTotal = totalCount > 0 ? Math.round((data.count / totalCount) * 1000) / 10 : 0;

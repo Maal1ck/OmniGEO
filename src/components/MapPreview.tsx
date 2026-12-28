@@ -49,6 +49,7 @@ import {
 } from '../core/tableQueryEngine';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
+import { createFastCanvasPointLayer, FastCanvasPointLayerInstance } from '../core/fastCanvasPointLayer';
 
 interface MapPreviewProps {
   dataset: SpatialDataset | null;
@@ -92,7 +93,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const cursorCoordinatesRef = useRef<HTMLSpanElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
-  const multiGeojsonLayersRef = useRef<Map<string, L.GeoJSON>>(new Map());
+  const multiGeojsonLayersRef = useRef<Map<string, L.GeoJSON | FastCanvasPointLayerInstance>>(new Map());
   const multiGeojsonSourceRefs = useRef<Map<string, { geojson: any; crsCode: string }>>(new Map());
   const outputGeojsonLayerRef = useRef<L.GeoJSON | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
@@ -336,15 +337,40 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   ];
   const AFRICA_CENTER: [number, number] = [3.5, 20.0];
 
+  // Cache WGS84 reprojections by source GeoJSON reference & CRS code to avoid recomputing on layer toggles
+  const wgs84CacheRef = useRef<WeakMap<object, Map<string, { geojson: any; warnings: string[] }>>>(new WeakMap());
+  const canvasRendererRef = useRef<L.Canvas | null>(null);
+
+  const getCachedWgs84 = (geojson: any, sourceCRS: string) => {
+    if (sourceCRS === 'EPSG:4326' || !geojson || typeof geojson !== 'object') {
+      return { geojson, warnings: [] as string[] };
+    }
+    let byCrs = wgs84CacheRef.current.get(geojson);
+    if (!byCrs) {
+      byCrs = new Map();
+      wgs84CacheRef.current.set(geojson, byCrs);
+    }
+    const cached = byCrs.get(sourceCRS);
+    if (cached) return cached;
+    const computed = reprojectGeoJSON(geojson, sourceCRS, 'EPSG:4326');
+    byCrs.set(sourceCRS, computed);
+    return computed;
+  };
+
   // Initialize Map with Africa Continental View
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
     if (!mapInstanceRef.current) {
+      const canvasRenderer = L.canvas({ padding: 0.5, tolerance: 5 });
+      canvasRendererRef.current = canvasRenderer;
+
       const map = L.map(mapContainerRef.current, {
         center: AFRICA_CENTER,
         zoom: 3.5,
         zoomControl: false,
+        preferCanvas: true,
+        renderer: canvasRenderer,
       });
       map.on('mousemove', (event: L.LeafletMouseEvent) => {
         if (cursorCoordinatesRef.current) {
@@ -484,40 +510,38 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         existingSource.geojson === d.geojson &&
         existingSource.crsCode === d.detectedCRS.code
       ) {
-        // Just update symbology properties
-        existingLayer.setStyle({
-          color: style.color,
-          weight: d.id === dataset?.id ? 2.5 : 1.5,
-          opacity: style.opacity,
-          fillColor: style.color,
-          fillOpacity: style.opacity * 0.35,
-        });
-        existingLayer.eachLayer((subLayer: any) => {
-          if (subLayer.setStyle) {
-            subLayer.setStyle({
+        const isActive = d.id === dataset?.id;
+        if ('eachLayer' in existingLayer) {
+          existingLayer.setStyle((feature: any) => {
+            const isPoint = feature?.geometry?.type?.includes('Point');
+            return {
               color: style.color,
-              fillColor: style.color,
+              weight: isActive ? 2.5 : 1.5,
               opacity: style.opacity,
-              fillOpacity: style.opacity * (subLayer.feature?.geometry?.type?.includes('Point') ? 0.9 : 0.35),
-            });
-          }
-        });
+              fillColor: style.color,
+              fillOpacity: style.opacity * (isPoint ? 0.9 : 0.35),
+            };
+          });
+        } else {
+          existingLayer.setStyle({
+            color: style.color,
+            opacity: style.opacity,
+          });
+        }
         return;
       }
       if (existingLayer) map.removeLayer(existingLayer);
       multiGeojsonLayersRef.current.delete(d.id);
       multiGeojsonSourceRefs.current.delete(d.id);
 
-      // Create new Leaflet GeoJSON layer
+      // Create new Canvas-backed Leaflet GeoJSON layer (or direct Canvas2D layer for massive Point datasets)
       try {
         const sourceCRS = d.detectedCRS.code;
         if (!getCRSByCode(sourceCRS)) {
           throw new Error(`Source CRS ${sourceCRS} is not available in the projection registry.`);
         }
 
-        const reprojection = sourceCRS === 'EPSG:4326'
-          ? { geojson: d.geojson, warnings: [] as string[] }
-          : reprojectGeoJSON(d.geojson, sourceCRS, 'EPSG:4326');
+        const reprojection = getCachedWgs84(d.geojson, sourceCRS);
         const coordinateError = reprojection.warnings.find(warning =>
           warning.startsWith('Coordinate transform error:')
         );
@@ -526,33 +550,63 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
           setMapProjectionWarning(reprojection.warnings[0]);
         }
 
-        const newLayer = L.geoJSON(reprojection.geojson, {
-          style: () => ({
-            color: style.color,
-            weight: d.id === dataset?.id ? 2.5 : 1.5,
-            opacity: style.opacity,
-            fillColor: style.color,
-            fillOpacity: style.opacity * 0.35,
-          }),
-          pointToLayer: (feature, latlng) => {
-            return L.circleMarker(latlng, {
-              radius: d.id === dataset?.id ? 7 : 5,
-              fillColor: style.color,
-              color: '#141F1D',
-              weight: 2,
+        const rawFeatures = reprojection.geojson?.features || [];
+        const featureCount = rawFeatures.length || d.featureCount || 0;
+        const isMassivePointLayer =
+          featureCount > 25000 &&
+          (d.geometryType === 'Point' || rawFeatures[0]?.geometry?.type === 'Point');
+
+        let newLayer: L.GeoJSON | FastCanvasPointLayerInstance;
+        if (isMassivePointLayer) {
+          newLayer = createFastCanvasPointLayer(
+            rawFeatures,
+            {
+              color: style.color,
               opacity: style.opacity,
-              fillOpacity: style.opacity * 0.9,
-            });
-          },
-          onEachFeature: (feature, fLayer) => {
-            fLayer.on({
-              click: () => {
-                onSelectDataset(d);
-                setSelectedFeatureProps(feature.properties || {});
-              },
-            });
-          },
-        }).addTo(map);
+              radius: featureCount > 100000 ? 2 : 3,
+            },
+            (clickedFeature) => {
+              onSelectDataset(d);
+              setSelectedFeatureProps(clickedFeature.properties || {});
+            }
+          );
+        } else {
+          const isDense = featureCount > 10000;
+          const renderer = canvasRendererRef.current || undefined;
+
+          newLayer = L.geoJSON(reprojection.geojson, {
+            style: () => ({
+              renderer,
+              color: style.color,
+              weight: d.id === dataset?.id ? (isDense ? 1.5 : 2.5) : (isDense ? 1 : 1.5),
+              opacity: style.opacity,
+              fillColor: style.color,
+              fillOpacity: style.opacity * 0.35,
+            }),
+            pointToLayer: (_feature, latlng) => {
+              return L.circleMarker(latlng, {
+                renderer,
+                radius: d.id === dataset?.id ? (isDense ? 4 : 7) : (isDense ? 3 : 5),
+                fillColor: style.color,
+                color: '#141F1D',
+                weight: isDense ? 0.75 : 2,
+                opacity: style.opacity,
+                fillOpacity: style.opacity * 0.9,
+              });
+            },
+          });
+
+          // Delegate clicks at the layer level instead of allocating one closure per feature
+          newLayer.on('click', (event: L.LeafletMouseEvent) => {
+            const clickedFeature = (event.layer as any)?.feature;
+            if (clickedFeature) {
+              onSelectDataset(d);
+              setSelectedFeatureProps(clickedFeature.properties || {});
+            }
+          });
+        }
+
+        newLayer.addTo(map);
 
         multiGeojsonLayersRef.current.set(d.id, newLayer);
         multiGeojsonSourceRefs.current.set(d.id, {
@@ -586,24 +640,25 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         if (!getCRSByCode(targetCRS)) {
           throw new Error(`Cannot display comparison output because CRS ${targetCRS} is not available.`);
         }
-        const reprojection = targetCRS === 'EPSG:4326'
-          ? { geojson: processedJob.outputGeojson, warnings: [] as string[] }
-          : reprojectGeoJSON(processedJob.outputGeojson, targetCRS, 'EPSG:4326');
+        const reprojection = getCachedWgs84(processedJob.outputGeojson, targetCRS);
         const coordinateErrors = reprojection.warnings.filter(warning => warning.startsWith('Coordinate transform error:'));
         if (coordinateErrors.length > 0) {
           throw new Error(coordinateErrors[0]);
         }
 
+        const renderer = canvasRendererRef.current || undefined;
         const outLayer = L.geoJSON(reprojection.geojson, {
           style: () => ({
+            renderer,
             color: '#DF4517',
             weight: 2,
             dashArray: '5, 5',
             fillColor: '#DF4517',
             fillOpacity: 0.25,
           }),
-          pointToLayer: (feature, latlng) => {
+          pointToLayer: (_feature, latlng) => {
             return L.circleMarker(latlng, {
+              renderer,
               radius: 6,
               fillColor: '#DF4517',
               color: '#141F1D',
@@ -800,18 +855,14 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     }
   }, [selectedRowIndices.size]);
 
-  const queriedRowIndices = React.useMemo(() => {
-    const indices = queryAndSortFeatureIndices(features, dataset?.fields || [], queryConfig);
-    if (showSelectedOnly) {
-      return indices.filter(idx => selectedRowIndices.has(idx));
-    }
-    return indices;
-  }, [features, dataset?.fields, queryConfig, showSelectedOnly, selectedRowIndices]);
+  const baseQueriedRowIndices = React.useMemo(() => {
+    return queryAndSortFeatureIndices(features, dataset?.fields || [], queryConfig);
+  }, [features, dataset?.fields, queryConfig]);
 
-  const filteredFeatures = React.useMemo(
-    () => queriedRowIndices.map(idx => features[idx]),
-    [queriedRowIndices, features]
-  );
+  const queriedRowIndices = React.useMemo(() => {
+    if (!showSelectedOnly) return baseQueriedRowIndices;
+    return baseQueriedRowIndices.filter(idx => selectedRowIndices.has(idx));
+  }, [baseQueriedRowIndices, showSelectedOnly, selectedRowIndices]);
 
   const totalTablePages = Math.max(1, Math.ceil(queriedRowIndices.length / tablePageSize));
   const safeTablePage = Math.min(tablePage, totalTablePages - 1);
@@ -909,12 +960,13 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     const targetIndices = selectedRowIndices.size > 0
       ? Array.from(selectedRowIndices)
       : queriedRowIndices;
-    const targetFeats = targetIndices.map(i => features[i]).filter(Boolean);
-    if (targetFeats.length === 0) return;
+    const highlightLimit = 500;
+    const highlightFeats = targetIndices.slice(0, highlightLimit).map(i => features[i]).filter(Boolean);
+    if (highlightFeats.length === 0) return;
 
     try {
       const sourceCRS = dataset.detectedCRS?.code || 'EPSG:4326';
-      let collection: any = { type: 'FeatureCollection', features: targetFeats };
+      let collection: any = { type: 'FeatureCollection', features: highlightFeats };
       if (sourceCRS !== 'EPSG:4326' && getCRSByCode(sourceCRS)) {
         collection = reprojectGeoJSON(collection, sourceCRS, 'EPSG:4326').geojson;
       }
@@ -924,8 +976,10 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         featureHighlightRef.current = null;
       }
 
+      const renderer = canvasRendererRef.current || undefined;
       const tempLayer = L.geoJSON(collection, {
         style: {
+          renderer,
           color: '#F59E0B',
           weight: 3.5,
           fillColor: '#F59E0B',
@@ -933,6 +987,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         },
         pointToLayer: (_f, latlng) =>
           L.circleMarker(latlng, {
+            renderer,
             radius: 8,
             fillColor: '#F59E0B',
             color: '#FFFFFF',
@@ -1744,7 +1799,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                   }`}
                 >
                   <Table className="w-3.5 h-3.5" />
-                  <span>{t.map.attrTableTab} ({filteredFeatures.length})</span>
+                  <span>{t.map.attrTableTab} ({queriedRowIndices.length})</span>
                 </button>
 
                 <button

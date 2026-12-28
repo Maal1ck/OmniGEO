@@ -250,6 +250,72 @@ function parseExcelCoordNumber(raw: any): number {
   return Number(normalized);
 }
 
+// Keep only the single most recently parsed workbook so BatchWorkspace -> ExcelCoordinateModal
+// never re-parses the same huge 340k+ row file 3 times in a row.
+let cachedWorkbookEntry: { buffer: ArrayBuffer; workbook: XLSX.WorkBook } | null = null;
+
+function readWorkbookFast(buffer: ArrayBuffer): XLSX.WorkBook {
+  if (cachedWorkbookEntry && cachedWorkbookEntry.buffer === buffer) {
+    return cachedWorkbookEntry.workbook;
+  }
+  const workbook = XLSX.read(buffer, {
+    type: 'array',
+    dense: true,
+    cellDates: true,
+    cellFormula: false,
+    cellHTML: false,
+    cellStyles: false,
+    cellText: false,
+    cellNF: false,
+  });
+  cachedWorkbookEntry = { buffer, workbook };
+  return workbook;
+}
+
+export function clearExcelWorkbookCache(buffer?: ArrayBuffer): void {
+  if (!buffer || cachedWorkbookEntry?.buffer === buffer) {
+    cachedWorkbookEntry = null;
+  }
+}
+
+function getWorksheetRowCount(worksheet: XLSX.WorkSheet): number {
+  const ref = (worksheet as any)['!fullref'] || worksheet['!ref'];
+  if (ref) {
+    try {
+      const range = XLSX.utils.decode_range(ref);
+      return Math.max(0, range.e.r - range.s.r);
+    } catch {
+      // Fall through to dense array check
+    }
+  }
+  const data = (worksheet as any)['!data'];
+  if (Array.isArray(data)) {
+    return Math.max(0, data.length - 1);
+  }
+  return 0;
+}
+
+function getDenseSheetPreview(
+  worksheet: XLSX.WorkSheet,
+  maxRows = 10
+): { headers: string[]; previewRows: Record<string, any>[]; rowCount: number } {
+  const rowCount = getWorksheetRowCount(worksheet);
+  const previewRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
+    defval: null,
+    sheetRows: Math.max(1, maxRows + 1),
+  } as any);
+  const headerSet = new Set<string>();
+  for (let i = 0; i < previewRows.length; i++) {
+    const keys = Object.keys(previewRows[i]);
+    for (let k = 0; k < keys.length; k++) headerSet.add(keys[k]);
+  }
+  return {
+    headers: Array.from(headerSet),
+    previewRows: previewRows.slice(0, maxRows),
+    rowCount,
+  };
+}
+
 /**
  * Inspects and parses an Excel workbook (.xlsx / .xls) buffer into a SpatialDataset or metadata for manual mapping
  */
@@ -262,7 +328,7 @@ export function inspectExcelWorkbook(
   crsCode: string = 'EPSG:4326',
   options?: { asNonSpatial?: boolean }
 ): ExcelParseResult {
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const workbook = readWorkbookFast(buffer);
   const sheetNames = workbook.SheetNames || [];
   if (sheetNames.length === 0) {
     throw new Error('The Excel workbook contains no readable worksheets.');
@@ -277,7 +343,51 @@ export function inspectExcelWorkbook(
     throw new Error(`Worksheet "${selectedSheet}" could not be read.`);
   }
 
-  // Parse sheet to array of objects
+  // First inspect headers & preview on only the first 50 rows — fast even for 340k+ rows!
+  const { headers, previewRows: initialPreviewRows, rowCount: estimatedRowCount } = getDenseSheetPreview(worksheet, 50);
+  if (estimatedRowCount === 0 && initialPreviewRows.length === 0) {
+    return {
+      dataset: null,
+      sheetNames,
+      selectedSheet,
+      headers: [],
+      previewRows: [],
+      needsManualMapping: true,
+      totalRowCount: 0,
+    };
+  }
+
+  const previewRows = initialPreviewRows.slice(0, 10);
+  const cleanName = fileName.replace(/\.[^/.]+$/, '');
+  const detectedCRS = getCRSByCode(crsCode) || getCRSByCode('EPSG:4326')!;
+
+  // Determine coordinate columns BEFORE materializing hundreds of thousands of row objects
+  let xCol = forcedXCol;
+  let yCol = forcedYCol;
+  if (!options?.asNonSpatial && (!xCol || !yCol)) {
+    const detected = detectCoordinateColumns(headers, previewRows);
+    if (detected) {
+      xCol = detected.xCol;
+      yCol = detected.yCol;
+    }
+  }
+
+  // If coordinate columns could not be determined, return immediately for manual mapping WITHOUT converting all 340k rows!
+  if (!options?.asNonSpatial && (!xCol || !yCol)) {
+    return {
+      dataset: null,
+      sheetNames,
+      selectedSheet,
+      headers,
+      previewRows,
+      detectedXCol: xCol,
+      detectedYCol: yCol,
+      needsManualMapping: true,
+      totalRowCount: estimatedRowCount,
+    };
+  }
+
+  // Now materialize the sheet rows ONCE and reuse each row object directly (no `{ ...row }` clone!)
   const rawRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
   const totalRowCount = rawRows.length;
 
@@ -293,25 +403,18 @@ export function inspectExcelWorkbook(
     };
   }
 
-  // Extract all distinct headers
-  const headerSet = new Set<string>();
-  rawRows.slice(0, 100).forEach(row => {
-    Object.keys(row).forEach(k => headerSet.add(k));
-  });
-  const headers = Array.from(headerSet);
-
-  const previewRows = rawRows.slice(0, 10);
-  const cleanName = fileName.replace(/\.[^/.]+$/, '');
-  const detectedCRS = getCRSByCode(crsCode) || getCRSByCode('EPSG:4326')!;
-
   // Explicit Non-Spatial Attribute Table ingestion path
   if (options?.asNonSpatial) {
-    const features = rawRows.map((row, idx) => ({
-      type: 'Feature',
-      id: idx + 1,
-      geometry: null,
-      properties: { ...row },
-    }));
+    const features = new Array(totalRowCount);
+    for (let idx = 0; idx < totalRowCount; idx++) {
+      // Reuse rawRows[idx] directly instead of shallow-cloning 340k+ objects
+      features[idx] = {
+        type: 'Feature',
+        id: idx + 1,
+        geometry: null,
+        properties: rawRows[idx],
+      };
+    }
 
     const geojson = {
       type: 'FeatureCollection',
@@ -342,6 +445,9 @@ export function inspectExcelWorkbook(
       isNonSpatial: true,
     };
 
+    // Release cached workbook immediately after ingesting the dataset to free RAM
+    clearExcelWorkbookCache(buffer);
+
     return {
       dataset,
       sheetNames,
@@ -353,49 +459,21 @@ export function inspectExcelWorkbook(
     };
   }
 
-  // Determine coordinate columns
-  let xCol = forcedXCol;
-  let yCol = forcedYCol;
-
-  if (!xCol || !yCol) {
-    const detected = detectCoordinateColumns(headers, previewRows);
-    if (detected) {
-      xCol = detected.xCol;
-      yCol = detected.yCol;
-    }
-  }
-
-  // If coordinate columns could not be determined, return for manual mapping or non-spatial selection in the UI
-  if (!xCol || !yCol) {
-    return {
-      dataset: null,
-      sheetNames,
-      selectedSheet,
-      headers,
-      previewRows,
-      detectedXCol: xCol,
-      detectedYCol: yCol,
-      needsManualMapping: true,
-      totalRowCount,
-    };
-  }
-
-  // Convert rows with coordinate columns into GeoJSON FeatureCollection
+  // Convert rows with coordinate columns into GeoJSON FeatureCollection without cloning row objects
   const features: any[] = [];
-  for (let i = 0; i < rawRows.length; i++) {
+  for (let i = 0; i < totalRowCount; i++) {
     const row = rawRows[i];
-    const xVal = parseExcelCoordNumber(row[xCol]);
-    const yVal = parseExcelCoordNumber(row[yCol]);
+    const xVal = parseExcelCoordNumber(row[xCol!]);
+    const yVal = parseExcelCoordNumber(row[yCol!]);
 
     if (!isNaN(xVal) && !isNaN(yVal) && isFinite(xVal) && isFinite(yVal)) {
-      const props = { ...row };
       features.push({
         type: 'Feature',
         geometry: {
           type: 'Point',
           coordinates: [xVal, yVal],
         },
-        properties: props,
+        properties: row,
       });
     }
   }
@@ -442,6 +520,9 @@ export function inspectExcelWorkbook(
     isNonSpatial: false,
   };
 
+  // Release cached workbook immediately after ingesting the dataset to free RAM
+  clearExcelWorkbookCache(buffer);
+
   return {
     dataset,
     sheetNames,
@@ -466,10 +547,10 @@ export interface ExcelSheetSummary {
 }
 
 /**
- * Inspects all worksheets within an Excel workbook (.xlsx / .xls)
+ * Inspects all worksheets within an Excel workbook (.xlsx / .xls) WITHOUT materializing full sheets in memory.
  */
 export function inspectAllExcelSheets(buffer: ArrayBuffer): ExcelSheetSummary[] {
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const workbook = readWorkbookFast(buffer);
   const sheetNames = workbook.SheetNames || [];
 
   return sheetNames.map(sheetName => {
@@ -484,18 +565,12 @@ export function inspectAllExcelSheets(buffer: ArrayBuffer): ExcelSheetSummary[] 
       };
     }
 
-    const rawRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
-    const headerSet = new Set<string>();
-    rawRows.slice(0, 50).forEach(row => {
-      Object.keys(row).forEach(k => headerSet.add(k));
-    });
-    const headers = Array.from(headerSet);
-    const previewRows = rawRows.slice(0, 5);
+    const { headers, previewRows, rowCount } = getDenseSheetPreview(worksheet, 5);
     const detected = detectCoordinateColumns(headers, previewRows);
 
     return {
       sheetName,
-      rowCount: rawRows.length,
+      rowCount,
       headers,
       detectedXCol: detected?.xCol,
       detectedYCol: detected?.yCol,
