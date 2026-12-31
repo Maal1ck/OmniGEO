@@ -56,6 +56,7 @@ export interface Translations {
     hintCraft: string;
     hintWorkspace: string;
     hintLab: string;
+    hintExplore: string;
     hintMap: string;
     hintMonitor: string;
     hintScripts: string;
@@ -82,6 +83,7 @@ export interface Translations {
     craftTab: string;
     workspaceTab: string;
     labTab: string;
+    exploreTab: string;
     mapTab: string;
     monitorTab: string;
     scriptsTab: string;
@@ -418,6 +420,7 @@ export const translations: Record<Language, Translations> = {
       hintCraft: 'Launchpad for every spatial recipe',
       hintWorkspace: 'Import, inspect and validate files',
       hintLab: 'Target format, CRS and naming',
+      hintExplore: 'Profile data, edit charts and export visuals',
       hintMap: 'Preview source against output',
       hintMonitor: 'Run the batch, read the log, export',
       hintScripts: 'Generate ArcPy and SQL enrichment',
@@ -444,6 +447,7 @@ export const translations: Record<Language, Translations> = {
       craftTab: 'Craft',
       workspaceTab: 'Workspace',
       labTab: 'Conversion Lab',
+      exploreTab: 'Explore & Charts',
       mapTab: 'Map Studio',
       monitorTab: 'Monitor',
       scriptsTab: 'ArcPy / SQL',
@@ -778,6 +782,7 @@ export const translations: Record<Language, Translations> = {
       hintCraft: 'Point de départ de chaque recette spatiale',
       hintWorkspace: 'Importer, inspecter et valider les fichiers',
       hintLab: 'Format cible, SCR et nommage',
+      hintExplore: 'Profiler les données, créer et exporter des graphiques',
       hintMap: 'Comparer la source et la sortie',
       hintMonitor: 'Lancer le lot, lire le journal, exporter',
       hintScripts: 'Générer des enrichissements ArcPy et SQL',
@@ -804,6 +809,7 @@ export const translations: Record<Language, Translations> = {
       craftTab: 'Atelier',
       workspaceTab: 'Espace de travail',
       labTab: 'Labo de conversion',
+      exploreTab: 'Explorer & Graphiques',
       mapTab: 'Studio carto',
       monitorTab: 'Supervision',
       scriptsTab: 'Scripts ArcPy / SQL',
@@ -1138,6 +1144,7 @@ export const translations: Record<Language, Translations> = {
       hintCraft: 'نقطة انطلاق كل وصفة مكانية',
       hintWorkspace: 'استيراد الملفات وفحصها والتحقق منها',
       hintLab: 'الصيغة الهدف ونظام الإحداثيات والتسمية',
+      hintExplore: 'استكشاف البيانات وتعديل الرسوم البيانية وتصديرها',
       hintMap: 'مقارنة المصدر بالمخرجات',
       hintMonitor: 'شغّل الدفعة واقرأ السجل ثم صدّر',
       hintScripts: 'توليد إثراء ArcPy وSQL',
@@ -1164,6 +1171,7 @@ export const translations: Record<Language, Translations> = {
       craftTab: 'ورشة الإبداع',
       workspaceTab: 'مساحة العمل',
       labTab: 'مختبر التحويل',
+      exploreTab: 'الاستكشاف والرسوم',
       mapTab: 'استوديو الخرائط',
       monitorTab: 'المراقبة',
       scriptsTab: 'سكربتات ArcPy / SQL',

@@ -19,6 +19,7 @@ import { SideRail, RailMeta } from './components/SideRail';
 import { StatusBar } from './components/StatusBar';
 import { CraftStudio } from './components/CraftStudio';
 import { BatchWorkspace } from './components/BatchWorkspace';
+import { ExploratoryStudio } from './components/ExploratoryStudio';
 import { MapPreview } from './components/MapPreview';
 import { JobMonitor } from './components/JobMonitor';
 import { SchemaEnrichmentStudio } from './components/SchemaEnrichmentStudio';
@@ -1012,6 +1013,21 @@ export default function App() {
             />
           )}
           </div>
+        )}
+
+        {activeTab === 'explore' && (
+          <ExploratoryStudio
+            datasets={datasets}
+            selectedDatasetId={selectedDatasetId}
+            onSelectDataset={(datasetId) => setSelectedDatasetId(datasetId)}
+            onOpenGdbEditor={handleOpenGdbEditor}
+            onOpenDataCleaning={handleOpenDataCleaning}
+            onOpenMap={(datasetId) => {
+              setSelectedDatasetId(datasetId);
+              setActiveTab('map');
+            }}
+            onGoToWorkspace={() => setActiveTab('workspace')}
+          />
         )}
 
         {activeTab === 'map' && (

@@ -16,7 +16,8 @@ import {
   TableProperties, 
   Award,
   Database,
-  GitMerge
+  GitMerge,
+  BarChart3
 } from 'lucide-react';
 import { NavTab } from './Header';
 
@@ -96,6 +97,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Navigation',
       icon: <Layers className="w-4 h-4 text-amber-400" />,
       run: () => { setActiveTab('workspace'); onClose(); },
+    },
+    {
+      id: 'nav-explore',
+      title: 'Go to Exploratory Data Analysis & Charts Studio',
+      category: 'Navigation',
+      icon: <BarChart3 className="w-4 h-4 text-amber-400" />,
+      run: () => { setActiveTab('explore'); onClose(); },
     },
     {
       id: 'nav-map',
