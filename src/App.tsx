@@ -105,10 +105,108 @@ export default function App() {
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [workspaceStorageError, setWorkspaceStorageError] = useState<string | null>(null);
   const [selectedDatasetId, setSelectedDatasetId] = useState<string | null>(null);
+  const selectedDatasetIdRef = useRef<string | null>(null);
+  selectedDatasetIdRef.current = selectedDatasetId;
+  const [definedRelationships, setDefinedRelationships] = useState<DefinedRelationship[]>([]);
+  const definedRelationshipsRef = useRef<DefinedRelationship[]>([]);
+  definedRelationshipsRef.current = definedRelationships;
   const [historyDatasetId, setHistoryDatasetId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('workspace');
   const [craftSidebarOpen, setCraftSidebarOpen] = useState(false);
   const [postgresSchema, setPostgresSchema] = useState<PostgresDatabaseSchema | null>(null);
+
+  interface WorkspaceUndoSnapshot {
+    datasets: SpatialDataset[];
+    selectedDatasetId: string | null;
+    definedRelationships: DefinedRelationship[];
+    label: string;
+  }
+  const undoStackRef = useRef<WorkspaceUndoSnapshot[]>([]);
+  const [undoMeta, setUndoMeta] = useState<{ count: number; label: string | null }>({ count: 0, label: null });
+
+  const syncUndoMeta = () => {
+    const stack = undoStackRef.current;
+    setUndoMeta({
+      count: stack.length,
+      label: stack.length > 0 ? stack[stack.length - 1].label : null,
+    });
+  };
+
+  const pushUndoSnapshot = (
+    label: string,
+    datasetsSnapshot: SpatialDataset[] = datasetsRef.current,
+    selectedIdSnapshot: string | null = selectedDatasetIdRef.current,
+    relationshipsSnapshot: DefinedRelationship[] = definedRelationshipsRef.current,
+  ) => {
+    const stack = undoStackRef.current;
+    stack.push({
+      datasets: datasetsSnapshot,
+      selectedDatasetId: selectedIdSnapshot,
+      definedRelationships: relationshipsSnapshot,
+      label,
+    });
+    // Keep memory bounded when working with very large datasets
+    let maxRows = 0;
+    for (let s = 0; s < stack.length; s++) {
+      let rows = 0;
+      const ds = stack[s].datasets;
+      for (let d = 0; d < ds.length; d++) {
+        rows += ds[d].featureCount || 0;
+      }
+      if (rows > maxRows) maxRows = rows;
+    }
+    const maxDepth = maxRows >= 100_000 ? 3 : 20;
+    while (stack.length > maxDepth) {
+      stack.shift();
+    }
+    syncUndoMeta();
+  };
+
+  const handleGlobalUndo = () => {
+    const stack = undoStackRef.current;
+    const entry = stack.pop();
+    if (!entry) return;
+    syncUndoMeta();
+
+    const previousDatasets = datasetsRef.current;
+    datasetsRef.current = entry.datasets;
+    selectedDatasetIdRef.current = entry.selectedDatasetId;
+    definedRelationshipsRef.current = entry.definedRelationships;
+
+    setDatasetState(entry.datasets);
+    setSelectedDatasetId(entry.selectedDatasetId);
+    setDefinedRelationships(entry.definedRelationships);
+
+    if (previousDatasets !== entry.datasets) {
+      workspaceWritesRef.current = workspaceWritesRef.current
+        .then(() => persistWorkspaceTransition(previousDatasets, entry.datasets, `Undo: ${entry.label}`))
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          setWorkspaceStorageError(`Undo succeeded but local save failed: ${message}`);
+        });
+    }
+  };
+
+  const handleGlobalUndoRef = useRef(handleGlobalUndo);
+  handleGlobalUndoRef.current = handleGlobalUndo;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+          return;
+        }
+        if (undoStackRef.current.length > 0) {
+          event.preventDefault();
+          handleGlobalUndoRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -150,6 +248,7 @@ export default function App() {
   const updateDatasets = (
     update: React.SetStateAction<SpatialDataset[]>,
     label = 'Workspace edit',
+    skipUndo = false,
   ) => {
     if (!workspaceReadyRef.current) {
       setWorkspaceStorageError('The workspace is still loading. Please wait before changing datasets.');
@@ -159,6 +258,10 @@ export default function App() {
     const previousDatasets = datasetsRef.current;
     const nextDatasets = typeof update === 'function' ? update(previousDatasets) : update;
     if (nextDatasets === previousDatasets) return;
+
+    if (!skipUndo) {
+      pushUndoSnapshot(label, previousDatasets, selectedDatasetIdRef.current, definedRelationshipsRef.current);
+    }
 
     datasetsRef.current = nextDatasets;
     setDatasetState(nextDatasets);
@@ -177,6 +280,7 @@ export default function App() {
     await workspaceWritesRef.current;
     const restored = await moveDatasetHistory(datasetId, direction);
     if (!restored) throw new Error(`No ${direction} version is available for this dataset.`);
+    pushUndoSnapshot(`Dataset ${direction}`, datasetsRef.current, selectedDatasetIdRef.current, definedRelationshipsRef.current);
     const nextDatasets = datasetsRef.current.map((dataset) => dataset.id === datasetId ? restored : dataset);
     datasetsRef.current = nextDatasets;
     setDatasetState(nextDatasets);
@@ -185,6 +289,7 @@ export default function App() {
   const handleRestoreDatasetVersion = async (datasetId: string, versionId: string) => {
     await workspaceWritesRef.current;
     const restored = await restoreDatasetVersion(datasetId, versionId);
+    pushUndoSnapshot('Restore dataset version', datasetsRef.current, selectedDatasetIdRef.current, definedRelationshipsRef.current);
     const nextDatasets = datasetsRef.current.map((dataset) => dataset.id === datasetId ? restored : dataset);
     datasetsRef.current = nextDatasets;
     setDatasetState(nextDatasets);
@@ -250,7 +355,6 @@ export default function App() {
   const [isDataCleaningOpen, setIsDataCleaningOpen] = useState(false);
   const [dataCleaningDatasetId, setDataCleaningDatasetId] = useState<string | null>(null);
   const [idConfigs, setIdConfigs] = useState<Record<string, DatasetIdConfig>>({});
-  const [definedRelationships, setDefinedRelationships] = useState<DefinedRelationship[]>([]);
   const [discoveredGdbRelationships, setDiscoveredGdbRelationships] = useState<DiscoveredGdbRelationship[]>([]);
   const [concatenationInitialIds, setConcatenationInitialIds] = useState<string[]>([]);
   const [postgisTargetDatasetId, setPostgisTargetDatasetId] = useState<string | null>(null);
@@ -320,8 +424,19 @@ export default function App() {
     updatedDatasets: SpatialDataset[],
     updatedRelationships: DefinedRelationship[]
   ) => {
-    updateDatasets(updatedDatasets, 'Relationship mapping');
+    pushUndoSnapshot('Relationship mapping', datasetsRef.current, selectedDatasetIdRef.current, definedRelationshipsRef.current);
+    updateDatasets(updatedDatasets, 'Relationship mapping', true);
+    definedRelationshipsRef.current = updatedRelationships;
     setDefinedRelationships(updatedRelationships);
+  };
+
+  const handleUpdateRelationships: React.Dispatch<React.SetStateAction<DefinedRelationship[]>> = (update) => {
+    const previous = definedRelationshipsRef.current;
+    const next = typeof update === 'function' ? update(previous) : update;
+    if (next === previous) return;
+    pushUndoSnapshot('Relationships updated', datasetsRef.current, selectedDatasetIdRef.current, previous);
+    definedRelationshipsRef.current = next;
+    setDefinedRelationships(next);
   };
 
   const handleAddConcatenatedDataset = (newDataset: SpatialDataset) => {
@@ -821,6 +936,10 @@ export default function App() {
         onOpenDataCleaning={() => handleOpenDataCleaning()}
         onOpenLicenseModal={() => setIsLicenseModalOpen(true)}
         licenseStatus={licenseStatus}
+        canUndo={undoMeta.count > 0}
+        undoLabel={undoMeta.label}
+        undoCount={undoMeta.count}
+        onUndo={handleGlobalUndo}
       />
 
       {workspaceStorageError && (
@@ -967,7 +1086,7 @@ export default function App() {
         onSetFormat={(fmt) => setSettings(s => ({ ...s, targetFormat: fmt }))}
         onSetCRS={(code) => setSettings(s => ({ ...s, targetCRS: code }))}
         onToggleDryRun={() => setSettings(s => ({ ...s, isDryRun: !s.isDryRun }))}
-        onClearDatasets={() => { setDatasets([]); setSelectedDatasetId(null); setJobs([]); setConsolidatedHandoffBlob(null); setConsolidatedContainerBlob(null); setQaqcReport(null); }}
+        onClearDatasets={() => { updateDatasets([], 'Clear all datasets'); setSelectedDatasetId(null); setJobs([]); setConsolidatedHandoffBlob(null); setConsolidatedContainerBlob(null); setQaqcReport(null); }}
         onOpenPythonModal={() => setIsPythonModalOpen(true)}
         onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
         onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
@@ -1073,7 +1192,7 @@ export default function App() {
         idConfigs={idConfigs}
         setIdConfigs={setIdConfigs}
         relationships={definedRelationships}
-        setRelationships={setDefinedRelationships}
+        setRelationships={handleUpdateRelationships}
         discoveredGdbRelationships={discoveredGdbRelationships}
         onApplyToWorkspace={handleApplyRelationshipMapper}
         onOpenPostgresReport={() => {

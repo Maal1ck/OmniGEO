@@ -19,10 +19,13 @@ import {
   TableProperties, 
   Globe, 
   Compass, 
-  HelpCircle 
+  HelpCircle,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { SpatialDataset } from '../types/gis';
 import { 
+  AttributeJoinKeyPair,
   AttributeJoinType, 
   SpatialPredicate, 
   executeAttributeJoin, 
@@ -60,9 +63,8 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   const [targetDatasetId, setTargetDatasetId] = useState<string>('');
   const [sourceDatasetId, setSourceDatasetId] = useState<string>('');
 
-  // Attribute Join settings
-  const [targetKeyField, setTargetKeyField] = useState<string>('');
-  const [sourceKeyField, setSourceKeyField] = useState<string>('');
+  // Attribute Join settings (supports 1 or more composite key column pairs)
+  const [keyPairs, setKeyPairs] = useState<AttributeJoinKeyPair[]>([{ targetField: '', sourceField: '' }]);
   const [attributeJoinType, setAttributeJoinType] = useState<AttributeJoinType>('left');
   const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
   const [fuzzyMatching, setFuzzyMatching] = useState<boolean>(true);
@@ -99,9 +101,19 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
   const targetDataset = useMemo(() => datasets.find(d => d.id === targetDatasetId), [datasets, targetDatasetId]);
   const sourceDataset = useMemo(() => datasets.find(d => d.id === sourceDatasetId), [datasets, sourceDatasetId]);
-  const canUseFuzzyMatching =
-    targetDataset?.fields.find(field => field.name === targetKeyField)?.type === 'string' &&
-    sourceDataset?.fields.find(field => field.name === sourceKeyField)?.type === 'string';
+  const validKeyPairs = useMemo(
+    () => keyPairs.filter(pair => Boolean(pair.targetField && pair.sourceField)),
+    [keyPairs]
+  );
+
+  const hasFuzzyEligiblePair = useMemo(() => {
+    if (!targetDataset || !sourceDataset) return false;
+    return validKeyPairs.some(pair => {
+      const targetType = targetDataset.fields.find(field => field.name === pair.targetField)?.type;
+      const sourceType = sourceDataset.fields.find(field => field.name === pair.sourceField)?.type;
+      return targetType === 'string' && sourceType === 'string';
+    });
+  }, [targetDataset, sourceDataset, validKeyPairs]);
 
   // Set default output name and preselect fields when datasets change
   useEffect(() => {
@@ -153,10 +165,35 @@ export const JoinModal: React.FC<JoinModalProps> = ({
         }
       }
 
-      setTargetKeyField(matchedTarget);
-      setSourceKeyField(matchedSource);
+      setKeyPairs([{ targetField: matchedTarget, sourceField: matchedSource }]);
     }
   }, [targetDatasetId, sourceDatasetId]);
+
+  const handleUpdateKeyPair = (index: number, side: 'targetField' | 'sourceField', value: string) => {
+    setKeyPairs(prev => prev.map((pair, i) => (i === index ? { ...pair, [side]: value } : pair)));
+  };
+
+  const handleAddKeyPair = () => {
+    if (!targetDataset || !sourceDataset) return;
+    const usedTarget = new Set(keyPairs.map(pair => pair.targetField));
+    const usedSource = new Set(keyPairs.map(pair => pair.sourceField));
+    const nextTarget = targetDataset.fields.find(f => !usedTarget.has(f.name))?.name
+      || targetDataset.fields[0]?.name
+      || '';
+    const normCol = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const matchingSource = sourceDataset.fields.find(
+      f => !usedSource.has(f.name) && normCol(f.name) === normCol(nextTarget)
+    );
+    const nextSource = matchingSource?.name
+      || sourceDataset.fields.find(f => !usedSource.has(f.name))?.name
+      || sourceDataset.fields[0]?.name
+      || '';
+    setKeyPairs(prev => [...prev, { targetField: nextTarget, sourceField: nextSource }]);
+  };
+
+  const handleRemoveKeyPair = (index: number) => {
+    setKeyPairs(prev => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)));
+  };
 
   // Pre-calculate live match preview on a fast sample so large datasets stay instant while typing/toggling
   const previewSummary = useMemo<JoinExecutionSummary | null>(() => {
@@ -164,18 +201,19 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
     try {
       if (joinMode === 'attribute') {
-        if (!targetKeyField || !sourceKeyField) return null;
+        if (validKeyPairs.length === 0 || validKeyPairs.length !== keyPairs.length) return null;
         return executeAttributeJoin({
           targetDataset,
           sourceDataset,
-          targetKeyField,
-          sourceKeyField,
+          targetKeyField: validKeyPairs[0].targetField,
+          sourceKeyField: validKeyPairs[0].sourceField,
+          keyPairs: validKeyPairs,
           joinType: attributeJoinType,
           selectedSourceFields: Array.from(selectedSourceFields),
           prefix: fieldPrefix,
           outputName: 'preview_join',
           caseSensitive,
-          fuzzyMatching: fuzzyMatching && canUseFuzzyMatching,
+          fuzzyMatching: fuzzyMatching && hasFuzzyEligiblePair,
           fuzzyThreshold,
           previewMaxRows: 500,
         });
@@ -198,13 +236,13 @@ export const JoinModal: React.FC<JoinModalProps> = ({
     targetDataset, 
     sourceDataset, 
     joinMode, 
-    targetKeyField, 
-    sourceKeyField, 
+    keyPairs,
+    validKeyPairs,
     attributeJoinType, 
     caseSensitive, 
     fuzzyMatching,
     fuzzyThreshold,
-    canUseFuzzyMatching,
+    hasFuzzyEligiblePair,
     spatialPredicate, 
     spatialJoinType, 
     selectedSourceFields, 
@@ -238,8 +276,12 @@ export const JoinModal: React.FC<JoinModalProps> = ({
       return;
     }
 
-    if (joinMode === 'attribute' && (!targetKeyField || !sourceKeyField)) {
-      setErrorMsg(lang === 'fr' ? 'Veuillez sélectionner les colonnes clés d\'association.' : 'Please select the key fields for matching.');
+    if (joinMode === 'attribute' && (validKeyPairs.length === 0 || validKeyPairs.length !== keyPairs.length)) {
+      setErrorMsg(
+        lang === 'fr'
+          ? 'Veuillez sélectionner les deux colonnes clés pour chaque paire d\'association.'
+          : 'Please select both key fields for every matching column pair.'
+      );
       return;
     }
 
@@ -262,14 +304,15 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           result = await executeAttributeJoinAsync({
             targetDataset,
             sourceDataset,
-            targetKeyField,
-            sourceKeyField,
+            targetKeyField: validKeyPairs[0].targetField,
+            sourceKeyField: validKeyPairs[0].sourceField,
+            keyPairs: validKeyPairs,
             joinType: attributeJoinType,
             selectedSourceFields: Array.from(selectedSourceFields),
             prefix: fieldPrefix,
             outputName: outputName.trim() || `${targetDataset.name}_joined_${sourceDataset.name}`,
             caseSensitive,
-            fuzzyMatching: fuzzyMatching && canUseFuzzyMatching,
+            fuzzyMatching: fuzzyMatching && hasFuzzyEligiblePair,
             fuzzyThreshold,
           });
         } else {
@@ -457,50 +500,106 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             <div className={`p-4 rounded-xl border space-y-3 ${
               theme === 'light' ? 'bg-[#F7FAF5] border-[#D4DFD3]' : 'bg-[#0E1514] border-stone-800'
             }`}>
-              <span className="font-display font-bold text-xs text-amber-600 dark:text-amber-400 block uppercase font-mono tracking-wider">
-                {lang === 'fr' ? 'Configuration des clés d\'association :' : 'Key Matching Fields :'}
-              </span>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Target Key */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <label className="block text-[11px] font-mono text-stone-500 mb-1 font-semibold">
-                    {lang === 'fr' ? 'Champ clé dans la couche cible :' : 'Target Key Field :'}
-                  </label>
-                  <select
-                    value={targetKeyField}
-                    onChange={(e) => setTargetKeyField(e.target.value)}
-                    className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
-                      theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
+                  <span className="font-display font-bold text-xs text-amber-600 dark:text-amber-400 block uppercase font-mono tracking-wider">
+                    {lang === 'fr' ? 'Configuration des clés d\'association :' : 'Key Matching Fields :'}
+                  </span>
+                  <span className="text-[10px] font-mono text-stone-500">
+                    {keyPairs.length > 1
+                      ? (lang === 'fr'
+                        ? `${keyPairs.length} colonnes clés — toutes les paires doivent correspondre`
+                        : `${keyPairs.length} key columns — all pairs must match`)
+                      : (lang === 'fr'
+                        ? 'Ajoutez une ou plusieurs colonnes supplémentaires pour une jointure composite'
+                        : 'Add one or more extra columns for a composite multi-column join')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddKeyPair}
+                  disabled={!targetDataset || !sourceDataset}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'fr' ? 'Ajouter une clé' : 'Add key column'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {keyPairs.map((pair, idx) => (
+                  <div
+                    key={idx}
+                    className={`grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-2 items-end p-2.5 rounded-lg border ${
+                      theme === 'light' ? 'bg-white/80 border-[#D4DFD3]' : 'bg-[#0C1312]/70 border-stone-800/80'
                     }`}
                   >
-                    {targetDataset?.fields.map(f => (
-                      <option key={f.name} value={f.name}>
-                        {f.name} ({f.type})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    {/* Target Key */}
+                    <div>
+                      <label className="block text-[10px] font-mono text-stone-500 mb-1 font-semibold">
+                        {lang === 'fr'
+                          ? `Colonne cible #${idx + 1} :`
+                          : `Target Key Field #${idx + 1} :`}
+                      </label>
+                      <select
+                        value={pair.targetField}
+                        onChange={(e) => handleUpdateKeyPair(idx, 'targetField', e.target.value)}
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
+                          theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
+                        }`}
+                      >
+                        <option value="">{lang === 'fr' ? '— Choisir —' : '— Select —'}</option>
+                        {targetDataset?.fields.map(f => (
+                          <option key={f.name} value={f.name}>
+                            {f.name} ({f.type})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                {/* Source Key */}
-                <div>
-                  <label className="block text-[11px] font-mono text-stone-500 mb-1 font-semibold">
-                    {lang === 'fr' ? 'Champ clé dans la couche source :' : 'Join Key Field :'}
-                  </label>
-                  <select
-                    value={sourceKeyField}
-                    onChange={(e) => setSourceKeyField(e.target.value)}
-                    className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
-                      theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
-                    }`}
-                  >
-                    {sourceDataset?.fields.map(f => (
-                      <option key={f.name} value={f.name}>
-                        {f.name} ({f.type})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <div className="hidden sm:flex items-center justify-center pb-2 text-amber-500 font-mono text-xs font-bold">
+                      =
+                    </div>
+
+                    {/* Source Key */}
+                    <div>
+                      <label className="block text-[10px] font-mono text-stone-500 mb-1 font-semibold">
+                        {lang === 'fr'
+                          ? `Colonne source #${idx + 1} :`
+                          : `Join Key Field #${idx + 1} :`}
+                      </label>
+                      <select
+                        value={pair.sourceField}
+                        onChange={(e) => handleUpdateKeyPair(idx, 'sourceField', e.target.value)}
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
+                          theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
+                        }`}
+                      >
+                        <option value="">{lang === 'fr' ? '— Choisir —' : '— Select —'}</option>
+                        {sourceDataset?.fields.map(f => (
+                          <option key={f.name} value={f.name}>
+                            {f.name} ({f.type})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveKeyPair(idx)}
+                      disabled={keyPairs.length <= 1}
+                      title={lang === 'fr' ? 'Supprimer cette clé' : 'Remove key column'}
+                      aria-label={lang === 'fr' ? 'Supprimer cette clé' : 'Remove key column'}
+                      className={`h-[30px] w-[30px] flex items-center justify-center rounded-lg border transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
+                        theme === 'light'
+                          ? 'border-stone-300 text-stone-500 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50'
+                          : 'border-stone-700 text-stone-400 hover:text-rose-400 hover:border-rose-500/40 hover:bg-rose-950/30'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
 
               {/* Join Type & Case Sensitivity */}
@@ -543,7 +642,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                   </span>
                 </label>
 
-                {canUseFuzzyMatching && (
+                {hasFuzzyEligiblePair && (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <label className="flex items-center space-x-1.5 cursor-pointer">
                       <input
@@ -553,7 +652,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                         className="rounded text-amber-500 focus:ring-amber-500"
                       />
                       <span className="text-[11px] font-mono text-stone-500">
-                        {lang === 'fr' ? 'Correspondance floue du texte' : 'Fuzzy text matching'}
+                        {lang === 'fr' ? 'Correspondance floue (colonnes texte)' : 'Fuzzy text matching (text keys)'}
                       </span>
                     </label>
                     {fuzzyMatching && (
@@ -756,6 +855,9 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                   <span>·</span>
                   <span className="text-stone-400">
                     {previewSummary.dataset.featureCount.toLocaleString()} {lang === 'fr' ? 'entités générées' : 'output features'}
+                    {previewSummary.isEstimate
+                      ? (lang === 'fr' ? ' (échantillon 500)' : ' (sample of 500)')
+                      : ''}
                   </span>
                 </div>
               </div>

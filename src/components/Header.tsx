@@ -30,7 +30,8 @@ import {
   KeyRound,
   SlidersHorizontal,
   FileCode2,
-  ShieldCheck
+  ShieldCheck,
+  Undo2
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { BatchSettings, PresetProfile } from '../types/gis';
@@ -66,6 +67,10 @@ interface HeaderProps {
   onOpenDataCleaning?: () => void;
   onOpenLicenseModal?: () => void;
   licenseStatus?: LicenseStatus | null;
+  canUndo?: boolean;
+  undoLabel?: string | null;
+  undoCount?: number;
+  onUndo?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -93,6 +98,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDataCleaning,
   onOpenLicenseModal,
   licenseStatus,
+  canUndo = false,
+  undoLabel = null,
+  undoCount = 0,
+  onUndo,
 }) => {
   const { lang, setLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
@@ -149,6 +158,44 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right: Streamlined Clean Controls & Primary CTA */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {onUndo && (
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title={
+              canUndo && undoLabel
+                ? (lang === 'fr' ? `Annuler : ${undoLabel} (Ctrl+Z)` : lang === 'ar' ? `تراجع: ${undoLabel} (Ctrl+Z)` : `Undo: ${undoLabel} (Ctrl+Z)`)
+                : (lang === 'fr' ? 'Rien à annuler (Ctrl+Z)' : lang === 'ar' ? 'لا يوجد إجراء للتراجع (Ctrl+Z)' : 'Nothing to undo (Ctrl+Z)')
+            }
+            aria-label={
+              canUndo && undoLabel
+                ? (lang === 'fr' ? `Annuler : ${undoLabel}` : `Undo: ${undoLabel}`)
+                : (lang === 'fr' ? 'Annuler' : 'Undo')
+            }
+            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-40 disabled:cursor-not-allowed ${
+              canUndo
+                ? theme === 'light'
+                  ? 'border-amber-500/40 bg-amber-50 text-amber-900 hover:bg-amber-100 shadow-xs'
+                  : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                : theme === 'light'
+                  ? 'border-[#D4DFD3] bg-white text-stone-500 shadow-xs'
+                  : 'border-white/[0.08] bg-white/[0.03] text-stone-500'
+            }`}
+          >
+            <Undo2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline font-semibold">
+              {lang === 'fr' ? 'Annuler' : lang === 'ar' ? 'تراجع' : 'Undo'}
+            </span>
+            {canUndo && undoCount > 0 && (
+              <span className={`hidden md:inline rounded px-1 py-0.5 font-mono text-[10px] leading-none ${
+                theme === 'light' ? 'bg-amber-200/70 text-amber-900' : 'bg-amber-500/20 text-amber-200'
+              }`}>
+                {undoCount}
+              </span>
+            )}
+          </button>
+        )}
         {/* Theme-Matched Custom Language Dropdown */}
         <div className="relative" ref={langMenuRef}>
           <button

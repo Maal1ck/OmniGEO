@@ -13,11 +13,17 @@ import { PackedRTree, SpatialIndexItem } from './spatialIndex';
 export type AttributeJoinType = 'left' | 'inner';
 export type SpatialPredicate = 'intersects' | 'within' | 'contains';
 
+export interface AttributeJoinKeyPair {
+  targetField: string;
+  sourceField: string;
+}
+
 export interface AttributeJoinOptions {
   targetDataset: SpatialDataset;
   sourceDataset: SpatialDataset;
-  targetKeyField: string;
-  sourceKeyField: string;
+  targetKeyField?: string;
+  sourceKeyField?: string;
+  keyPairs?: AttributeJoinKeyPair[];
   joinType: AttributeJoinType;
   selectedSourceFields: string[];
   prefix?: string;
@@ -51,6 +57,15 @@ export interface JoinExecutionSummary {
   isEstimate?: boolean;
 }
 
+const KEY_DELIMITER = '\u001F';
+
+function resolveAttributeKeyPairs(options: AttributeJoinOptions): AttributeJoinKeyPair[] {
+  const rawPairs = options.keyPairs && options.keyPairs.length > 0
+    ? options.keyPairs
+    : [{ targetField: options.targetKeyField || '', sourceField: options.sourceKeyField || '' }];
+  return rawPairs.filter(pair => Boolean(pair.targetField && pair.sourceField));
+}
+
 /**
  * Normalizes values for flexible attribute comparison (e.g. matching '01' with 1, trimming spaces)
  */
@@ -61,6 +76,22 @@ function normalizeKeyValue(val: any, caseSensitive: boolean = false): string {
     str = str.toLowerCase();
   }
   return str;
+}
+
+function buildCompositeExactKey(
+  props: Record<string, any>,
+  pairs: AttributeJoinKeyPair[],
+  side: 'targetField' | 'sourceField',
+  caseSensitive: boolean
+): string {
+  if (pairs.length === 0) return '';
+  const parts: string[] = new Array(pairs.length);
+  for (let i = 0; i < pairs.length; i++) {
+    const val = normalizeKeyValue(props[pairs[i][side]], caseSensitive);
+    if (!val) return '';
+    parts[i] = val;
+  }
+  return parts.length === 1 ? parts[0] : parts.join(KEY_DELIMITER);
 }
 
 function normalizeFuzzyValue(value: string, caseSensitive = false): string {
@@ -147,13 +178,16 @@ function normalizeComparableValue(value: unknown): string {
 function countSharedValueMatches(
   targetProperties: Record<string, any>,
   sourceProperties: Record<string, any>,
-  targetKeyField: string,
-  sourceKeyField: string
+  targetKeyFields: string[],
+  sourceKeyFields: string[]
 ): number {
-  const excludedNames = new Set([
-    normalizeFuzzyValue(targetKeyField).replace(/\s/g, ''),
-    normalizeFuzzyValue(sourceKeyField).replace(/\s/g, ''),
-  ]);
+  const excludedNames = new Set<string>();
+  for (const field of targetKeyFields) {
+    excludedNames.add(normalizeFuzzyValue(field).replace(/\s/g, ''));
+  }
+  for (const field of sourceKeyFields) {
+    excludedNames.add(normalizeFuzzyValue(field).replace(/\s/g, ''));
+  }
   const sourceValues = new Map<string, unknown>();
   for (const [name, value] of Object.entries(sourceProperties)) {
     const normalizedName = normalizeFuzzyValue(name).replace(/\s/g, '');
@@ -173,15 +207,24 @@ function countSharedValueMatches(
   return matches;
 }
 
+interface FuzzyCompositeEntry {
+  parts: string[];
+  rows: Record<string, any>[];
+}
+
+interface FuzzyPartitionBucket {
+  entries: Map<string, FuzzyCompositeEntry>;
+  bigramIndex: Map<string, Set<string>>;
+}
+
 /**
  * Executes an Attribute (tabular) join between two spatial datasets.
+ * Supports single-column and multi-column composite keys, including mixed exact + fuzzy text matching.
  */
 export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecutionSummary {
   const {
     targetDataset,
     sourceDataset,
-    targetKeyField,
-    sourceKeyField,
     joinType,
     selectedSourceFields,
     prefix = '',
@@ -192,38 +235,87 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
     previewMaxRows,
   } = options;
 
+  const keyPairs = resolveAttributeKeyPairs(options);
+  const targetKeyFields = keyPairs.map(pair => pair.targetField);
+  const sourceKeyFields = keyPairs.map(pair => pair.sourceField);
+
   const allTargetFeatures = targetDataset.geojson?.features || [];
   const isEstimate = Boolean(previewMaxRows && allTargetFeatures.length > previewMaxRows);
   const targetFeatures = isEstimate ? allTargetFeatures.slice(0, previewMaxRows) : allTargetFeatures;
   const sourceFeatures = sourceDataset.geojson?.features || [];
-  const targetKeyIsText = targetDataset.fields.find(field => field.name === targetKeyField)?.type === 'string';
-  const sourceKeyIsText = sourceDataset.fields.find(field => field.name === sourceKeyField)?.type === 'string';
 
-  // Index the source features by the sourceKeyField for O(1) lookups
+  const targetFieldTypes = new Map(targetDataset.fields.map(field => [field.name, field.type]));
+  const sourceFieldTypes = new Map(sourceDataset.fields.map(field => [field.name, field.type]));
+
+  // Partition pairs into fuzzy-eligible text pairs and exact-constrained pairs
+  const fuzzyPairs: AttributeJoinKeyPair[] = [];
+  const exactConstraintPairs: AttributeJoinKeyPair[] = [];
+  for (const pair of keyPairs) {
+    const isTextPair =
+      targetFieldTypes.get(pair.targetField) === 'string' &&
+      sourceFieldTypes.get(pair.sourceField) === 'string';
+    if (fuzzyMatching && isTextPair) {
+      fuzzyPairs.push(pair);
+    } else {
+      exactConstraintPairs.push(pair);
+    }
+  }
+  const canUseFuzzy = fuzzyMatching && fuzzyPairs.length > 0;
+
+  // Index the source features by exact composite key for O(1) lookups
   const sourceIndex = new Map<string, Record<string, any>>();
-  const fuzzyRowsByKey = new Map<string, Record<string, any>[]>();
-  const fuzzyKeyIndex = new Map<string, Set<string>>();
+  const fuzzyBuckets = new Map<string, FuzzyPartitionBucket>();
+
   for (const sf of sourceFeatures) {
     if (!sf.properties) continue;
-    const rawVal = sf.properties[sourceKeyField];
-    const key = normalizeKeyValue(rawVal, caseSensitive);
+    const key = buildCompositeExactKey(sf.properties, keyPairs, 'sourceField', caseSensitive);
     if (key && !sourceIndex.has(key)) {
       sourceIndex.set(key, sf.properties);
     }
 
-    if (fuzzyMatching && targetKeyIsText && sourceKeyIsText && typeof rawVal === 'string') {
-      const fuzzyKey = normalizeFuzzyValue(rawVal, caseSensitive);
-      if (!fuzzyKey) continue;
+    if (canUseFuzzy) {
+      const exactBucketKey = exactConstraintPairs.length > 0
+        ? buildCompositeExactKey(sf.properties, exactConstraintPairs, 'sourceField', caseSensitive)
+        : '';
+      if (exactConstraintPairs.length > 0 && !exactBucketKey) continue;
 
-      const rows = fuzzyRowsByKey.get(fuzzyKey) || [];
-      rows.push(sf.properties);
-      fuzzyRowsByKey.set(fuzzyKey, rows);
+      const fuzzyParts: string[] = new Array(fuzzyPairs.length);
+      let validFuzzy = true;
+      for (let p = 0; p < fuzzyPairs.length; p++) {
+        const rawVal = sf.properties[fuzzyPairs[p].sourceField];
+        if (typeof rawVal !== 'string') {
+          validFuzzy = false;
+          break;
+        }
+        const normalized = normalizeFuzzyValue(rawVal, caseSensitive);
+        if (!normalized) {
+          validFuzzy = false;
+          break;
+        }
+        fuzzyParts[p] = normalized;
+      }
+      if (!validFuzzy) continue;
 
-      if (rows.length === 1) {
-        for (const bigram of getBigrams(fuzzyKey)) {
-          const keys = fuzzyKeyIndex.get(bigram) || new Set<string>();
-          keys.add(fuzzyKey);
-          fuzzyKeyIndex.set(bigram, keys);
+      const compositeFuzzyKey = fuzzyParts.length === 1 ? fuzzyParts[0] : fuzzyParts.join(KEY_DELIMITER);
+      let bucket = fuzzyBuckets.get(exactBucketKey);
+      if (!bucket) {
+        bucket = { entries: new Map(), bigramIndex: new Map() };
+        fuzzyBuckets.set(exactBucketKey, bucket);
+      }
+
+      const existing = bucket.entries.get(compositeFuzzyKey);
+      if (existing) {
+        existing.rows.push(sf.properties);
+      } else {
+        bucket.entries.set(compositeFuzzyKey, { parts: fuzzyParts, rows: [sf.properties] });
+        const joinedForBigrams = fuzzyParts.join(' ');
+        for (const bigram of getBigrams(joinedForBigrams)) {
+          let keys = bucket.bigramIndex.get(bigram);
+          if (!keys) {
+            keys = new Set<string>();
+            bucket.bigramIndex.set(bigram, keys);
+          }
+          keys.add(compositeFuzzyKey);
         }
       }
     }
@@ -239,72 +331,124 @@ export function executeAttributeJoin(options: AttributeJoinOptions): JoinExecuti
   for (let i = 0; i < targetFeatures.length; i++) {
     const tf = targetFeatures[i];
     const targetProps = { ...(tf.properties || {}) };
-    const rawTargetKey = targetProps[targetKeyField];
-    const key = normalizeKeyValue(rawTargetKey, caseSensitive);
+    const key = buildCompositeExactKey(targetProps, keyPairs, 'targetField', caseSensitive);
 
     let matchingSourceProps = key ? sourceIndex.get(key) : undefined;
     let fuzzyMatched = false;
 
-    if (
-      !matchingSourceProps &&
-      fuzzyMatching &&
-      targetKeyIsText &&
-      sourceKeyIsText &&
-      typeof rawTargetKey === 'string'
-    ) {
-      const fuzzyTargetKey = normalizeFuzzyValue(rawTargetKey, caseSensitive);
-      const candidates = new Set<string>();
-      for (const bigram of getBigrams(fuzzyTargetKey)) {
-        for (const candidateKey of fuzzyKeyIndex.get(bigram) || []) {
-          candidates.add(candidateKey);
-        }
-      }
+    if (!matchingSourceProps && canUseFuzzy) {
+      const exactBucketKey = exactConstraintPairs.length > 0
+        ? buildCompositeExactKey(targetProps, exactConstraintPairs, 'targetField', caseSensitive)
+        : '';
+      const bucket = (exactConstraintPairs.length === 0 || exactBucketKey)
+        ? fuzzyBuckets.get(exactBucketKey)
+        : undefined;
 
-      const bestCandidates: { key: string; score: number }[] = [];
-      let bestScore = -1;
-      const candidateKeys = fuzzyTargetKey.length < 5 ? fuzzyRowsByKey.keys() : candidates;
-      for (const candidateKey of candidateKeys) {
-        const maxLength = Math.max(fuzzyTargetKey.length, candidateKey.length);
-        if (maxLength === 0) continue;
-        const maxDistance = Math.floor((1 - threshold) * maxLength + 1e-9);
-        const distance = levenshteinDistanceAtMost(fuzzyTargetKey, candidateKey, maxDistance);
-        if (distance === null) continue;
-        const score = 1 - distance / maxLength;
-        if (score > bestScore) {
-          bestScore = score;
-          bestCandidates.length = 0;
-          bestCandidates.push({ key: candidateKey, score });
-        } else if (score === bestScore) {
-          bestCandidates.push({ key: candidateKey, score });
-        }
-      }
-
-      const bestRows = bestCandidates.flatMap(candidate => fuzzyRowsByKey.get(candidate.key) || []);
-      if (bestRows.length === 1) {
-        matchingSourceProps = bestRows[0];
-      } else if (bestRows.length > 1) {
-        const rankedRows = bestRows.map(properties => ({
-          properties,
-          sharedValueMatches: countSharedValueMatches(
-            targetProps,
-            properties,
-            targetKeyField,
-            sourceKeyField
-          ),
-        }));
-        let highestSharedMatches = -Infinity;
-        for (let r = 0; r < rankedRows.length; r++) {
-          if (rankedRows[r].sharedValueMatches > highestSharedMatches) {
-            highestSharedMatches = rankedRows[r].sharedValueMatches;
+      if (bucket) {
+        const targetParts: string[] = new Array(fuzzyPairs.length);
+        let validTargetFuzzy = true;
+        for (let p = 0; p < fuzzyPairs.length; p++) {
+          const rawVal = targetProps[fuzzyPairs[p].targetField];
+          if (typeof rawVal !== 'string') {
+            validTargetFuzzy = false;
+            break;
           }
+          const normalized = normalizeFuzzyValue(rawVal, caseSensitive);
+          if (!normalized) {
+            validTargetFuzzy = false;
+            break;
+          }
+          targetParts[p] = normalized;
         }
-        const bestRowsByContext = rankedRows.filter(row => row.sharedValueMatches === highestSharedMatches);
-        if (highestSharedMatches > 0 && bestRowsByContext.length === 1) {
-          matchingSourceProps = bestRowsByContext[0].properties;
+
+        if (validTargetFuzzy) {
+          const joinedTarget = targetParts.join(' ');
+          let candidateKeys: Iterable<string>;
+          if (joinedTarget.length < 5 || bucket.entries.size <= 50) {
+            candidateKeys = bucket.entries.keys();
+          } else {
+            const candidates = new Set<string>();
+            for (const bigram of getBigrams(joinedTarget)) {
+              const matchedKeys = bucket.bigramIndex.get(bigram);
+              if (!matchedKeys) continue;
+              for (const ck of matchedKeys) {
+                candidates.add(ck);
+              }
+            }
+            candidateKeys = candidates;
+          }
+
+          const bestCandidates: FuzzyCompositeEntry[] = [];
+          let bestScore = -1;
+
+          for (const candidateKey of candidateKeys) {
+            const entry = bucket.entries.get(candidateKey);
+            if (!entry) continue;
+            let scoreSum = 0;
+            let allPairsPassed = true;
+            for (let p = 0; p < fuzzyPairs.length; p++) {
+              const left = targetParts[p];
+              const right = entry.parts[p];
+              const maxLength = Math.max(left.length, right.length);
+              if (maxLength === 0) {
+                allPairsPassed = false;
+                break;
+              }
+              const maxDistance = Math.floor((1 - threshold) * maxLength + 1e-9);
+              const distance = levenshteinDistanceAtMost(left, right, maxDistance);
+              if (distance === null) {
+                allPairsPassed = false;
+                break;
+              }
+              scoreSum += 1 - distance / maxLength;
+            }
+            if (!allPairsPassed) continue;
+
+            const score = scoreSum / fuzzyPairs.length;
+            if (score > bestScore) {
+              bestScore = score;
+              bestCandidates.length = 0;
+              bestCandidates.push(entry);
+            } else if (score === bestScore) {
+              bestCandidates.push(entry);
+            }
+          }
+
+          const bestRows: Record<string, any>[] = [];
+          for (let c = 0; c < bestCandidates.length; c++) {
+            const rows = bestCandidates[c].rows;
+            for (let r = 0; r < rows.length; r++) {
+              bestRows.push(rows[r]);
+            }
+          }
+
+          if (bestRows.length === 1) {
+            matchingSourceProps = bestRows[0];
+          } else if (bestRows.length > 1) {
+            const rankedRows = bestRows.map(properties => ({
+              properties,
+              sharedValueMatches: countSharedValueMatches(
+                targetProps,
+                properties,
+                targetKeyFields,
+                sourceKeyFields
+              ),
+            }));
+            let highestSharedMatches = -Infinity;
+            for (let r = 0; r < rankedRows.length; r++) {
+              if (rankedRows[r].sharedValueMatches > highestSharedMatches) {
+                highestSharedMatches = rankedRows[r].sharedValueMatches;
+              }
+            }
+            const bestRowsByContext = rankedRows.filter(row => row.sharedValueMatches === highestSharedMatches);
+            if (highestSharedMatches > 0 && bestRowsByContext.length === 1) {
+              matchingSourceProps = bestRowsByContext[0].properties;
+            }
+          }
+
+          fuzzyMatched = matchingSourceProps !== undefined;
         }
       }
-
-      fuzzyMatched = matchingSourceProps !== undefined;
     }
 
     if (matchingSourceProps) {
