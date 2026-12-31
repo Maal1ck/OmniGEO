@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
-import { Search, Globe, Check, X, ShieldAlert } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Search, Globe, Check, X, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { CRSInfo } from '../types/gis';
-import { searchCRS } from '../core/crsDefinitions';
+import { searchCRS, getCRSByCode } from '../core/crsDefinitions';
+import { isBoundsOutOfGeographicRange } from '../core/coordinateSync';
 import { useTheme } from '../core/theme';
 
 interface CRSModalProps {
   isOpen: boolean;
   onClose: () => void;
   selectedCRS: string;
-  onSelectCRS: (crs: CRSInfo) => void;
+  onSelectCRS: (crs: CRSInfo, modeOverride?: 'reproject' | 'assign') => void;
+  sourceCRS?: string | null;
+  sourceBounds?: [number, number, number, number] | null;
+  operationMode?: 'reproject' | 'assign' | 'preserve';
 }
 
 export const CRSModal: React.FC<CRSModalProps> = ({
@@ -16,11 +20,35 @@ export const CRSModal: React.FC<CRSModalProps> = ({
   onClose,
   selectedCRS,
   onSelectCRS,
+  sourceCRS,
+  sourceBounds,
+  operationMode,
 }) => {
   const { theme } = useTheme();
   const [query, setQuery] = useState('');
   const [customCode, setCustomCode] = useState('');
   const [customProj4, setCustomProj4] = useState('');
+
+  const sourceInfo = sourceCRS ? getCRSByCode(sourceCRS) : null;
+  const sourceHasInvalidGeoBounds = Boolean(
+    sourceInfo?.isGeographic && isBoundsOutOfGeographicRange(sourceBounds)
+  );
+  const showModePicker = operationMode !== undefined || Boolean(sourceCRS);
+
+  const [localMode, setLocalMode] = useState<'reproject' | 'assign'>(() =>
+    sourceHasInvalidGeoBounds || operationMode === 'assign' ? 'assign' : 'reproject'
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (sourceHasInvalidGeoBounds) {
+      setLocalMode('assign');
+    } else if (operationMode === 'assign') {
+      setLocalMode('assign');
+    } else if (operationMode === 'reproject') {
+      setLocalMode('reproject');
+    }
+  }, [isOpen, sourceHasInvalidGeoBounds, operationMode]);
 
   if (!isOpen) return null;
 
@@ -40,7 +68,7 @@ export const CRSModal: React.FC<CRSModalProps> = ({
       unit: customProj4.includes('units=m') ? 'meters' : customProj4.includes('units=us-ft') ? 'feet' : 'degrees',
     };
 
-    onSelectCRS(customCRS);
+    onSelectCRS(customCRS, showModePicker ? localMode : undefined);
     onClose();
   };
 
@@ -83,6 +111,64 @@ export const CRSModal: React.FC<CRSModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Mode selector + Geographic bounds mismatch warning */}
+        {showModePicker && (
+          <div className={`px-4 py-2.5 border-b space-y-2 ${
+            isLight ? 'bg-[#F7FAF5] border-[#DDE5DB]' : 'bg-[#0C1312] border-stone-800'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className={`font-medium ${isLight ? 'text-stone-700' : 'text-stone-300'}`}>
+                Operation:
+              </span>
+              <div className={`inline-flex rounded-lg border p-0.5 ${
+                isLight ? 'bg-white border-[#C8D7C8]' : 'bg-[#101917] border-stone-700'
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => setLocalMode('assign')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    localMode === 'assign'
+                      ? 'bg-[#3ecf8e] text-[#171717]'
+                      : isLight
+                      ? 'text-stone-600 hover:text-stone-900'
+                      : 'text-stone-400 hover:text-stone-100'
+                  }`}
+                >
+                  Assign CRS only (relabel)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocalMode('reproject')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                    localMode === 'reproject'
+                      ? 'bg-[#3ecf8e] text-[#171717]'
+                      : isLight
+                      ? 'text-stone-600 hover:text-stone-900'
+                      : 'text-stone-400 hover:text-stone-100'
+                  }`}
+                >
+                  Reproject coordinates
+                </button>
+              </div>
+            </div>
+            {sourceHasInvalidGeoBounds && (
+              <div className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                isLight
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+              }`}>
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                <span>
+                  Coordinates exceed ±180°/±90° for <strong>{sourceCRS}</strong>. Use{' '}
+                  <strong>Assign CRS only</strong> (selected automatically) to relabel this layer
+                  to its true projected CRS (e.g., <strong>EPSG:26192</strong>) without triggering
+                  non-finite reprojection errors.
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Search */}
         <div className={`p-4 border-b ${isLight ? 'bg-[#EDF4EB] border-[#DDE5DB]' : 'bg-[#0D1413] border-stone-800'}`}>
@@ -149,7 +235,7 @@ export const CRSModal: React.FC<CRSModalProps> = ({
                 <div
                   key={crs.code}
                   onClick={() => {
-                    onSelectCRS(crs);
+                    onSelectCRS(crs, showModePicker ? localMode : undefined);
                     onClose();
                   }}
                   className={`p-3 rounded-xl border text-left cursor-pointer transition-all flex items-start justify-between ${

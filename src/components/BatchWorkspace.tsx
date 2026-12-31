@@ -35,7 +35,6 @@ import {
   SlidersHorizontal,
   FileCode2,
   History,
-  Sparkles,
 } from 'lucide-react';
 import {
   SpatialDataset,
@@ -53,7 +52,6 @@ import { computeGeoJSONBounds, detectGeometryType } from '../core/geometryValida
 import {
   DiscoveredGdbRelationship,
   GdbInspectionResult,
-  exportDatasetsToFileGdbZip,
   getUploadedFileRelativePath,
   groupFileGdbFolderUploads,
   inspectFileGdb,
@@ -67,6 +65,7 @@ import { ExcelCoordinateModal, PendingExcelFile } from './ExcelCoordinateModal';
 import { GpkgLayerModal, PendingGpkgFile } from './GpkgLayerModal';
 import { GdbLayerModal } from './GdbLayerModal';
 import { CRSModal } from './CRSModal';
+import { UiSelect } from './UiSelect';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
 
@@ -108,8 +107,6 @@ interface BatchWorkspaceProps {
   onOpenScriptStudio?: (datasetId?: string) => void;
   onOpenDatasetHistory?: (datasetId: string) => void;
   onOpenTargetCRS?: () => void;
-  craftSidebarOpen?: boolean;
-  onToggleCraftSidebar?: () => void;
 }
 
 export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
@@ -137,8 +134,6 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
   onOpenScriptStudio,
   onOpenDatasetHistory,
   onOpenTargetCRS,
-  craftSidebarOpen = false,
-  onToggleCraftSidebar,
 }) => {
   const { t, lang } = useI18n();
   const { theme } = useTheme();
@@ -148,7 +143,6 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessingFiles, setIsProcessingFiles] = useState(false);
-  const [isExportingGdbZip, setIsExportingGdbZip] = useState(false);
   const [fileProcessingError, setFileProcessingError] = useState<string | null>(null);
   const [scanSuccessMessage, setScanSuccessMessage] = useState<string | null>(null);
 
@@ -176,16 +170,21 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
     setIsSingleCrsModalOpen(true);
   };
 
-  const buildCRSUpdatedDataset = (dataset: SpatialDataset, selectedCrs: CRSInfo): SpatialDataset => {
+  const buildCRSUpdatedDataset = (
+    dataset: SpatialDataset,
+    selectedCrs: CRSInfo,
+    modeOverride?: 'reproject' | 'assign'
+  ): SpatialDataset => {
     if (dataset.isNonSpatial || dataset.geometryType === 'Unknown') {
       throw new Error(`${dataset.name} has no spatial geometry to reassign or reproject.`);
     }
-    if (settings.crsMode === 'preserve') {
+    const effectiveMode = modeOverride ?? settings.crsMode;
+    if (effectiveMode === 'preserve') {
       throw new Error('Choose "Assign CRS only" or "Reproject coordinates" before changing a dataset CRS.');
     }
 
     let geojson = dataset.geojson;
-    if (settings.crsMode === 'reproject') {
+    if (effectiveMode === 'reproject') {
       const sourceCrs = dataset.detectedCRS?.code;
       if (!sourceCrs) {
         throw new Error(`${dataset.name} has no known source CRS. Assign its correct CRS before reprojecting.`);
@@ -199,7 +198,11 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
     const validationIssues = dataset.validationIssues.filter((issue) =>
       !issue.message.toLowerCase().includes('crs') &&
       !issue.message.toLowerCase().includes('spatial reference') &&
-      !issue.message.toLowerCase().includes('projection'),
+      !issue.message.toLowerCase().includes('projection') &&
+      !issue.message.toLowerCase().includes('latitude') &&
+      !issue.message.toLowerCase().includes('longitude') &&
+      !issue.message.toLowerCase().includes('out of range') &&
+      !issue.message.toLowerCase().includes('geographic'),
     );
     return {
       ...dataset,
@@ -235,10 +238,10 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
     }
   };
 
-  const handleApplyCRSToDataset = (selectedCrs: CRSInfo) => {
+  const handleApplyCRSToDataset = (selectedCrs: CRSInfo, modeOverride?: 'reproject' | 'assign') => {
     if (!crsModalTarget) return;
     try {
-      applyCRSUpdates([buildCRSUpdatedDataset(crsModalTarget, selectedCrs)]);
+      applyCRSUpdates([buildCRSUpdatedDataset(crsModalTarget, selectedCrs, modeOverride)]);
       setSettings((current) => ({ ...current, targetCRS: selectedCrs.code }));
       setFileProcessingError(null);
       setIsSingleCrsModalOpen(false);
@@ -250,10 +253,10 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
     }
   };
 
-  const handleBatchApplyCRS = (selectedCrs: CRSInfo) => {
+  const handleBatchApplyCRS = (selectedCrs: CRSInfo, modeOverride?: 'reproject' | 'assign') => {
     try {
       const selectedDatasets = datasets.filter((dataset) => selectedIds.has(dataset.id) && !dataset.isNonSpatial);
-      const updates = selectedDatasets.map((dataset) => buildCRSUpdatedDataset(dataset, selectedCrs));
+      const updates = selectedDatasets.map((dataset) => buildCRSUpdatedDataset(dataset, selectedCrs, modeOverride));
       if (updates.length === 0) throw new Error('Select at least one spatial dataset to change its CRS.');
       applyCRSUpdates(updates);
       setSettings((current) => ({ ...current, targetCRS: selectedCrs.code }));
@@ -942,26 +945,6 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
 
         {/* Right: Actions & Ingestion Triggers */}
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {onToggleCraftSidebar && (
-            <button
-              type="button"
-              onClick={onToggleCraftSidebar}
-              aria-expanded={craftSidebarOpen}
-              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                craftSidebarOpen
-                  ? theme === 'light'
-                    ? 'border-amber-400 bg-amber-50 text-amber-900'
-                    : 'border-amber-700/60 bg-amber-950/40 text-amber-300'
-                  : theme === 'light'
-                    ? 'border-[#D4DFD3] bg-white text-stone-700 hover:bg-[#EBF3E8]'
-                    : 'border-stone-800 bg-[#121D1B] text-stone-300 hover:bg-[#182623]'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{lang === 'fr' ? 'Crafts' : 'Craft tools'}</span>
-            </button>
-          )}
-
           {/* 3. Ingestion Filters & Data Types Dropdown */}
           <div className="relative z-50" ref={filterMenuRef}>
             <button
@@ -1081,60 +1064,6 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
 
           {datasets.length > 0 && (
             <>
-              <button
-                type="button"
-                disabled={isExportingGdbZip}
-                onClick={async () => {
-                  const targetList = selectedIds.size > 0
-                    ? datasets.filter(d => selectedIds.has(d.id))
-                    : datasets;
-                  if (targetList.length === 0) return;
-                  setIsExportingGdbZip(true);
-                  try {
-                    const blob = await exportDatasetsToFileGdbZip(
-                      targetList,
-                      'omnigeo_geodatabase',
-                      definedRelationships
-                    );
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'omnigeo_geodatabase.gdb.zip';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                  } finally {
-                    setIsExportingGdbZip(false);
-                  }
-                }}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 ${
-                  theme === 'light'
-                    ? 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300'
-                    : 'bg-sky-950/40 hover:bg-sky-900/50 text-sky-300 border-sky-700/50'
-                }`}
-                title={selectedIds.size > 0
-                  ? (lang === 'fr'
-                    ? `Exporter ${selectedIds.size} couche(s) sélectionnée(s) dans une archive File Geodatabase`
-                    : `Export ${selectedIds.size} selected layer(s) into one File Geodatabase ZIP archive`)
-                  : (lang === 'fr'
-                    ? 'Exporter toutes les couches de l’espace de travail dans une archive File Geodatabase'
-                    : 'Export all workspace layers into one File Geodatabase ZIP archive')}
-              >
-                {isExportingGdbZip ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
-                ) : (
-                  <Download className="w-3.5 h-3.5 text-sky-500" />
-                )}
-                <span>
-                  {selectedIds.size > 0
-                    ? (lang === 'fr'
-                      ? `Une archive .gdb.zip · ${selectedIds.size} sélectionnée(s)`
-                      : `One .gdb.zip · ${selectedIds.size} selected`)
-                    : (lang === 'fr' ? 'Une archive .gdb.zip · tout' : 'One .gdb.zip · all layers')}
-                </span>
-              </button>
-
               {selectedIds.size > 0 && (
                 <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-1.5">
                   {onStartBatch && (
@@ -1186,15 +1115,15 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
       </div>
 
       {datasets.length > 0 && (
-        <section className={`mx-3 mt-2 rounded-xl border p-3 ${
-          theme === 'light' ? 'border-[#D4DFD3] bg-white' : 'border-stone-800 bg-[#101917]'
+        <section className={`mx-3 mt-2 rounded-[8px] border p-3.5 transition-colors ${
+          theme === 'light' ? 'border-[#dfdfdf] bg-white' : 'border-[#2e2e2e] bg-[#1c1c1c]'
         }`}>
-          <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 className={`text-sm font-display font-bold ${theme === 'light' ? 'text-stone-900' : 'text-stone-100'}`}>
+              <h2 className={`text-sm font-display font-medium ${theme === 'light' ? 'text-[#171717]' : 'text-white'}`}>
                 Workspace processing
               </h2>
-              <p className={`mt-1 text-xs ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>
+              <p className={`mt-0.5 text-xs ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                 Apply conversions to the workspace or create a copy. Original files on disk are never overwritten.
               </p>
             </div>
@@ -1203,7 +1132,11 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenDatasetHistory(selectedDatasetId)}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-800 hover:bg-[#EBF3E8]' : 'border-stone-700 bg-[#0C1312] text-stone-200 hover:bg-stone-800'}`}
+                  className={`inline-flex h-9 items-center gap-2 rounded-[6px] border px-3 text-xs font-medium transition-colors ${
+                    theme === 'light'
+                      ? 'border-[#dfdfdf] bg-white text-[#171717] hover:bg-[#fafafa] hover:border-[#c7c7c7]'
+                      : 'border-[#363636] bg-[#1c1c1c] text-[#e5e5e5] hover:bg-[#262626] hover:border-[#4d4d4d]'
+                  }`}
                 >
                   <History className="h-3.5 w-3.5" />
                   Version history
@@ -1213,7 +1146,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                 type="button"
                 onClick={() => onStartBatch?.(selectedIds.size ? Array.from(selectedIds) : undefined)}
                 disabled={!onStartBatch || datasets.length === 0}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-2 rounded-[6px] bg-[#3ecf8e] px-4 text-xs font-medium text-[#171717] transition-colors hover:bg-[#24b47e] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 Apply to {selectedIds.size ? `${selectedIds.size} selected` : 'all datasets'}
@@ -1221,87 +1154,97 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-5">
-            <label className="space-y-1">
-              <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Output format</span>
-              <select
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-5">
+            <div className="space-y-1">
+              <span className={`block font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>Output format</span>
+              <UiSelect
                 value={settings.targetFormat}
-                onChange={(event) => setSettings((current) => ({ ...current, targetFormat: event.target.value as SupportedFormat }))}
-                className={`w-full rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
-              >
-                {[
-                  ['geopackage', 'GeoPackage'],
-                  ['filegdb', 'File Geodatabase'],
-                  ['shapefile', 'Shapefile'],
-                  ['geojson', 'GeoJSON'],
-                  ['kml', 'KML'],
-                  ['csv', 'CSV'],
-                  ['cad', 'CAD'],
-                  ['gpx', 'GPX'],
-                  ['excel', 'Excel'],
-                  ['flatgeobuf', 'FlatGeobuf'],
-                ].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
+                onChange={(value) => setSettings((current) => ({ ...current, targetFormat: value as SupportedFormat }))}
+                ariaLabel="Output format"
+                options={[
+                  { value: 'geopackage', label: 'GeoPackage', sublabel: '.gpkg' },
+                  { value: 'filegdb', label: 'File Geodatabase', sublabel: '.gdb.zip' },
+                  { value: 'shapefile', label: 'Shapefile', sublabel: '.shp / .zip' },
+                  { value: 'geojson', label: 'GeoJSON', sublabel: '.geojson' },
+                  { value: 'kml', label: 'KML', sublabel: '.kml' },
+                  { value: 'csv', label: 'CSV', sublabel: '.csv' },
+                  { value: 'cad', label: 'CAD', sublabel: '.dxf' },
+                  { value: 'gpx', label: 'GPX', sublabel: '.gpx' },
+                  { value: 'excel', label: 'Excel', sublabel: '.xlsx' },
+                  { value: 'flatgeobuf', label: 'FlatGeobuf', sublabel: '.fgb' },
+                ]}
+              />
+            </div>
 
             <div className="space-y-1">
-              <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Target CRS</span>
+              <span className={`block font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>Target CRS</span>
               <button
                 type="button"
                 onClick={onOpenTargetCRS}
-                className={`w-full rounded-lg border px-2.5 py-2 text-left text-xs font-mono ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900 hover:bg-[#EBF3E8]' : 'border-stone-700 bg-[#0C1312] text-stone-100 hover:bg-stone-800'}`}
+                className={`flex h-9 w-full items-center justify-between rounded-[6px] border px-3 text-left text-xs font-mono transition-colors ${
+                  theme === 'light'
+                    ? 'border-[#dfdfdf] bg-white text-[#171717] hover:border-[#c7c7c7]'
+                    : 'border-[#363636] bg-[#1c1c1c] text-white hover:border-[#4d4d4d]'
+                }`}
               >
-                {settings.targetCRS}
+                <span className="truncate">{settings.targetCRS}</span>
+                <Globe className={`h-3.5 w-3.5 shrink-0 ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`} />
               </button>
             </div>
 
-            <label className="space-y-1">
-              <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Coordinate operation</span>
-              <select
+            <div className="space-y-1">
+              <span className={`block font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>Coordinate operation</span>
+              <UiSelect
                 value={settings.crsMode}
-                onChange={(event) => setSettings((current) => ({ ...current, crsMode: event.target.value as BatchSettings['crsMode'] }))}
-                className={`w-full rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
-              >
-                <option value="reproject">Reproject coordinates</option>
-                <option value="assign">Assign CRS only</option>
-                <option value="preserve">Preserve current CRS</option>
-              </select>
-            </label>
+                onChange={(value) => setSettings((current) => ({ ...current, crsMode: value as BatchSettings['crsMode'] }))}
+                ariaLabel="Coordinate operation"
+                options={[
+                  { value: 'reproject', label: 'Reproject coordinates', sublabel: 'Transform geometry' },
+                  { value: 'assign', label: 'Assign CRS only', sublabel: 'Relabel without moving' },
+                  { value: 'preserve', label: 'Preserve current CRS', sublabel: 'Keep source projection' },
+                ]}
+              />
+            </div>
 
-            <label className="space-y-1">
-              <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Workspace result</span>
-              <select
+            <div className="space-y-1">
+              <span className={`block font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>Workspace result</span>
+              <UiSelect
                 value={settings.workspaceResultMode}
-                onChange={(event) => setSettings((current) => ({ ...current, workspaceResultMode: event.target.value as BatchSettings['workspaceResultMode'] }))}
-                className={`w-full rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
-              >
-                <option value="replace">Update selected dataset</option>
-                <option value="copy">Create processed copy</option>
-              </select>
-            </label>
+                onChange={(value) => setSettings((current) => ({ ...current, workspaceResultMode: value as BatchSettings['workspaceResultMode'] }))}
+                ariaLabel="Workspace result"
+                options={[
+                  { value: 'replace', label: 'Update selected dataset' },
+                  { value: 'copy', label: 'Create processed copy' },
+                ]}
+              />
+            </div>
 
             <label className="space-y-1">
-              <span className={`block text-[10px] font-semibold uppercase tracking-wide ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>Output name pattern</span>
+              <span className={`block font-mono text-[10px] font-medium uppercase tracking-[0.06em] ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>Output name pattern</span>
               <input
                 value={settings.namingPattern}
                 onChange={(event) => setSettings((current) => ({ ...current, namingPattern: event.target.value }))}
-                className={`w-full rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
+                className={`h-9 w-full rounded-[6px] border px-3 text-xs font-mono transition-colors focus:border-[#3ecf8e] focus:outline-none focus:ring-2 focus:ring-[#3ecf8e]/20 ${
+                  theme === 'light'
+                    ? 'border-[#dfdfdf] bg-white text-[#171717] hover:border-[#c7c7c7]'
+                    : 'border-[#363636] bg-[#1c1c1c] text-white hover:border-[#4d4d4d]'
+                }`}
               />
             </label>
           </div>
 
-          <label className={`mt-2 inline-flex items-center gap-2 text-xs ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
+          <label className={`mt-2.5 inline-flex items-center gap-2 text-xs cursor-pointer ${theme === 'light' ? 'text-[#525252]' : 'text-[#d4d4d4]'}`}>
             <input
               type="checkbox"
               checked={settings.isDryRun}
               onChange={(event) => setSettings((current) => ({ ...current, isDryRun: event.target.checked }))}
-              className="rounded border-stone-500 text-amber-600 focus:ring-amber-500"
+              className="rounded border-[#c7c7c7] accent-[#3ecf8e]"
             />
             Validate only (do not change the workspace)
           </label>
 
-          <div className={`mt-2 border-t pt-2 ${theme === 'light' ? 'border-[#E1E8DF]' : 'border-stone-800'}`}>
-            <label className={`inline-flex items-center gap-2 text-xs font-medium ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
+          <div className={`mt-2.5 border-t pt-2.5 ${theme === 'light' ? 'border-[#ededed]' : 'border-[#2e2e2e]'}`}>
+            <label className={`inline-flex items-center gap-2 text-xs font-medium cursor-pointer ${theme === 'light' ? 'text-[#171717]' : 'text-[#e5e5e5]'}`}>
               <input
                 type="checkbox"
                 checked={consolidationSettings.consolidateToSingleContainer}
@@ -1309,28 +1252,30 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                   ...current,
                   consolidateToSingleContainer: event.target.checked,
                 }))}
-                className="rounded border-stone-500 text-amber-600 focus:ring-amber-500"
+                className="rounded border-[#c7c7c7] accent-[#3ecf8e]"
               />
               Also create one combined container download
             </label>
             {consolidationSettings.consolidateToSingleContainer && (
               <div className="mt-2 flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Combined container format"
-                  value={consolidationSettings.containerFormat}
-                  onChange={(event) => {
-                    const containerFormat = event.target.value as ConsolidationSettings['containerFormat'];
-                    setConsolidationSettings((current) => ({
-                      ...current,
-                      containerFormat,
-                      containerFileName: `${current.containerFileName.replace(/(?:\.gdb\.zip|\.gpkg)$/i, '') || 'consolidated_delivery'}${containerFormat === 'geopackage' ? '.gpkg' : '.gdb.zip'}`,
-                    }));
-                  }}
-                  className={`rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
-                >
-                  <option value="geopackage">Combined GeoPackage</option>
-                  <option value="filegdb">Combined File Geodatabase</option>
-                </select>
+                <div className="w-56">
+                  <UiSelect
+                    value={consolidationSettings.containerFormat}
+                    onChange={(value) => {
+                      const containerFormat = value as ConsolidationSettings['containerFormat'];
+                      setConsolidationSettings((current) => ({
+                        ...current,
+                        containerFormat,
+                        containerFileName: `${current.containerFileName.replace(/(?:\.gdb\.zip|\.gpkg)$/i, '') || 'consolidated_delivery'}${containerFormat === 'geopackage' ? '.gpkg' : '.gdb.zip'}`,
+                      }));
+                    }}
+                    ariaLabel="Combined container format"
+                    options={[
+                      { value: 'geopackage', label: 'Combined GeoPackage', sublabel: '.gpkg' },
+                      { value: 'filegdb', label: 'Combined File Geodatabase', sublabel: '.gdb.zip' },
+                    ]}
+                  />
+                </div>
                 <input
                   aria-label="Combined output filename"
                   value={consolidationSettings.containerFileName}
@@ -1338,10 +1283,14 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
                     ...current,
                     containerFileName: event.target.value,
                   }))}
-                  className={`min-w-52 rounded-lg border px-2.5 py-2 text-xs ${theme === 'light' ? 'border-[#D4DFD3] bg-white text-stone-900' : 'border-stone-700 bg-[#0C1312] text-stone-100'}`}
+                  className={`h-9 min-w-52 rounded-[6px] border px-3 text-xs font-mono transition-colors focus:border-[#3ecf8e] focus:outline-none focus:ring-2 focus:ring-[#3ecf8e]/20 ${
+                    theme === 'light'
+                      ? 'border-[#dfdfdf] bg-white text-[#171717] hover:border-[#c7c7c7]'
+                      : 'border-[#363636] bg-[#1c1c1c] text-white hover:border-[#4d4d4d]'
+                  }`}
                 />
                 {consolidationSettings.containerFormat === 'geopackage' && (
-                  <label className={`inline-flex items-center gap-2 text-xs ${theme === 'light' ? 'text-stone-700' : 'text-stone-300'}`}>
+                  <label className={`inline-flex items-center gap-2 text-xs cursor-pointer ${theme === 'light' ? 'text-[#525252]' : 'text-[#d4d4d4]'}`}>
                     <input
                       type="checkbox"
                       checked={consolidationSettings.generateQgisProject}
@@ -2231,6 +2180,9 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
           setCrsModalTarget(null);
         }}
         selectedCRS={crsModalTarget?.detectedCRS?.code || 'EPSG:4326'}
+        sourceCRS={crsModalTarget?.detectedCRS?.code || null}
+        sourceBounds={crsModalTarget?.bounds || null}
+        operationMode={settings.crsMode}
         onSelectCRS={handleApplyCRSToDataset}
       />
 
@@ -2239,6 +2191,7 @@ export const BatchWorkspace: React.FC<BatchWorkspaceProps> = ({
         isOpen={isBatchCrsModalOpen}
         onClose={() => setIsBatchCrsModalOpen(false)}
         selectedCRS={settings.targetCRS}
+        operationMode={settings.crsMode}
         onSelectCRS={handleBatchApplyCRS}
       />
     </div>

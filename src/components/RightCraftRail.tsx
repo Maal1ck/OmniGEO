@@ -24,15 +24,29 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Wrench,
+  Bookmark,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
+import { PresetProfile } from '../types/gis';
+import { PRESET_PROFILES } from '../core/presets';
+import { LicenseStatus } from '../core/licenseClient';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
+import { UiSelect } from './UiSelect';
 
 interface RightCraftRailProps {
   datasetCount: number;
   hasSelectedDataset: boolean;
   hasCertificate: boolean;
   targetCRS: string;
+  selectedPresetId: string;
+  onSelectPreset: (preset: PresetProfile) => void;
+  isDryRun: boolean;
+  onToggleDryRun: () => void;
+  licenseStatus?: LicenseStatus | null;
+  onOpenLicenseModal?: () => void;
   onOpenJoinModal: () => void;
   onOpenConcatenationModal: () => void;
   onOpenSchemaHarmonizer: () => void;
@@ -72,6 +86,12 @@ export const RightCraftRail: React.FC<RightCraftRailProps> = ({
   hasSelectedDataset,
   hasCertificate,
   targetCRS,
+  selectedPresetId,
+  onSelectPreset,
+  isDryRun,
+  onToggleDryRun,
+  licenseStatus,
+  onOpenLicenseModal,
   onOpenJoinModal,
   onOpenConcatenationModal,
   onOpenSchemaHarmonizer,
@@ -89,7 +109,7 @@ export const RightCraftRail: React.FC<RightCraftRailProps> = ({
   onOpenScriptStudio,
   onOpenPythonModal,
 }) => {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const { theme } = useTheme();
   const isLight = theme === 'light';
 
@@ -262,6 +282,21 @@ export const RightCraftRail: React.FC<RightCraftRailProps> = ({
           Icon: Terminal,
           onClick: onOpenPythonModal,
         },
+        ...(onOpenLicenseModal
+          ? [
+              {
+                id: 'license',
+                label: lang === 'fr' ? 'Licence Desktop' : lang === 'ar' ? 'الترخيص' : 'License',
+                sub: licenseStatus?.isDesktopElectron
+                  ? licenseStatus.isLifetime
+                    ? (lang === 'fr' ? 'Perpétuelle · Active' : 'Lifetime · Active')
+                    : `${licenseStatus.tier === 'annual' ? (lang === 'fr' ? '1 An' : 'Annual') : (lang === 'fr' ? 'Essai' : 'Trial')} · ${licenseStatus.daysRemaining ?? 0}d`
+                  : 'Ed25519 Offline',
+                Icon: ShieldCheck,
+                onClick: onOpenLicenseModal,
+              },
+            ]
+          : []),
       ],
     },
   ];
@@ -313,6 +348,48 @@ export const RightCraftRail: React.FC<RightCraftRailProps> = ({
           </button>
         )}
       </div>
+
+      {/* Tool Presets Dropdown */}
+      {!collapsed && (
+        <div
+          className={`shrink-0 border-b px-3 py-2.5 ${
+            isLight ? 'border-[#ededed] bg-[#fafafa]' : 'border-[#2e2e2e] bg-[#181818]'
+          }`}
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] ${
+                isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'
+              }`}
+            >
+              <Bookmark className="h-3 w-3 text-[#24b47e]" />
+              <span>{t.header.activePreset}</span>
+            </span>
+            <span
+              className={`font-mono text-[10px] font-semibold ${
+                isLight ? 'text-[#146c4d]' : 'text-[#3ecf8e]'
+              }`}
+            >
+              {targetCRS}
+            </span>
+          </div>
+          <UiSelect
+            compact
+            value={selectedPresetId}
+            onChange={(val) => {
+              const found = PRESET_PROFILES.find((p) => p.id === val);
+              if (found) onSelectPreset(found);
+            }}
+            ariaLabel={t.header.activePreset}
+            menuClassName="start-auto end-0 w-[212px]"
+            options={PRESET_PROFILES.map((p) => ({
+              value: p.id,
+              label: p.name,
+              sublabel: `${p.targetFormat.toUpperCase()} · ${p.targetCRS}`,
+            }))}
+          />
+        </div>
+      )}
 
       {/* Grouped Tools */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4" aria-label={heading}>
@@ -369,6 +446,41 @@ export const RightCraftRail: React.FC<RightCraftRailProps> = ({
           </div>
         ))}
       </nav>
+
+      {/* Dry-Run Toggle */}
+      <div className={`shrink-0 border-t ${isLight ? 'border-[#ededed]' : 'border-[#2e2e2e]'} ${collapsed ? 'p-2 flex justify-center' : 'px-3 py-2'}`}>
+        <button
+          type="button"
+          onClick={onToggleDryRun}
+          title={`${t.header.dryRun}: ${isDryRun ? 'ON' : 'OFF'}`}
+          aria-pressed={isDryRun}
+          className={`flex items-center rounded-[6px] border text-xs transition-colors ${
+            collapsed ? 'h-8 w-8 justify-center' : 'w-full justify-between px-2.5 py-1.5'
+          } ${
+            isDryRun
+              ? isLight
+                ? 'border-[#3ecf8e] bg-[#eefbf5] text-[#146c4d] font-medium'
+                : 'border-[#3ecf8e]/60 bg-[#3ecf8e]/12 text-[#3ecf8e] font-medium'
+              : isLight
+                ? 'border-[#dfdfdf] bg-white text-[#525252] hover:bg-[#fafafa]'
+                : 'border-[#363636] bg-[#1c1c1c] text-[#a3a3a3] hover:text-white hover:bg-[#262626]'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            {isDryRun ? (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#24b47e]" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            )}
+            {!collapsed && <span className="truncate">{t.header.dryRun}</span>}
+          </span>
+          {!collapsed && (
+            <span className="font-mono text-[10px] font-semibold uppercase">
+              {isDryRun ? 'ON' : 'OFF'}
+            </span>
+          )}
+        </button>
+      </div>
 
       {/* Footer Collapse Toggle */}
       <button

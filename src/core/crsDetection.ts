@@ -531,7 +531,7 @@ export function detectCRSFromCoordinates(
 ): CoordinateDetectionResult {
   const [minX, minY, maxX, maxY] = bounds;
 
-  const isWithinGeographic = minX >= -180.5 && maxX <= 180.5 && minY >= -90.5 && maxY <= 90.5;
+  const isWithinGeographic = minX >= -180 && maxX <= 180 && minY >= -90 && maxY <= 90;
 
   // If explicit verified CRS was already detected (e.g. from PRJ or GPKG header)
   if (explicitCrs) {

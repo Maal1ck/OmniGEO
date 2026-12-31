@@ -921,24 +921,8 @@ export default function App() {
         readyCount={datasets.filter(d => d.status === 'ready').length}
         runningJobCount={jobs.filter(j => j.status === 'running').length}
         settings={settings}
-        setSettings={setSettings}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-        onOpenPythonModal={() => setIsPythonModalOpen(true)}
-        onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
-        onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
-        onOpenAuditCertificate={() => setIsCertificateOpen(true)}
-        hasCertificate={!!qaqcReport}
         onStartBatch={handleStartBatch}
-        selectedPresetId={selectedPresetId}
-        onSelectPreset={handleSelectPreset}
-        onOpenConcatenationModal={() => handleOpenConcatenationModal()}
-        onOpenPostgisModal={() => handleOpenPostgisModal()}
-        onOpenJoinModal={() => handleOpenJoinModal()}
-        onOpenPostgresReport={() => handleOpenPostgresReport()}
-        onOpenRelationshipMapper={() => setIsRelationshipMapperOpen(true)}
-        onOpenDataCleaning={() => handleOpenDataCleaning()}
-        onOpenLicenseModal={() => setIsLicenseModalOpen(true)}
-        licenseStatus={licenseStatus}
         canUndo={undoMeta.count > 0}
         undoLabel={undoMeta.label}
         undoCount={undoMeta.count}
@@ -984,8 +968,6 @@ export default function App() {
             onOpenScriptStudio={handleOpenScriptStudio}
             onOpenDatasetHistory={handleOpenDatasetHistory}
             onOpenTargetCRS={() => setIsCRSModalOpen(true)}
-            craftSidebarOpen={craftSidebarOpen}
-            onToggleCraftSidebar={() => setCraftSidebarOpen((open) => !open)}
           />
           {craftSidebarOpen && (
             <CraftStudio
@@ -1111,6 +1093,12 @@ export default function App() {
         hasSelectedDataset={!!selectedDataset}
         hasCertificate={!!qaqcReport}
         targetCRS={settings.targetCRS}
+        selectedPresetId={selectedPresetId}
+        onSelectPreset={handleSelectPreset}
+        isDryRun={settings.isDryRun}
+        onToggleDryRun={() => setSettings((s) => ({ ...s, isDryRun: !s.isDryRun }))}
+        licenseStatus={licenseStatus}
+        onOpenLicenseModal={() => setIsLicenseModalOpen(true)}
         onOpenJoinModal={() => handleOpenJoinModal()}
         onOpenConcatenationModal={() => handleOpenConcatenationModal()}
         onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}

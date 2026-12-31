@@ -24,11 +24,22 @@ import {
   ArrowDown,
   CheckSquare,
   Calculator,
+  MapPin,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { SpatialDataset, AttributeField, DefinedRelationship, SupportedFormat } from '../types/gis';
-import { computeGeoJSONBounds, validateDatasetGeometries } from '../core/geometryValidation';
+import { computeGeoJSONBounds, validateDatasetGeometries, detectGeometryType } from '../core/geometryValidation';
 import { extractSchemaFields } from '../core/formatParsers';
 import { exportDatasetsToFileGdbZip } from '../core/fileGdbEngine';
+import { getCRSByCode } from '../core/crsDefinitions';
+import {
+  detectXYColumnsFromDataset,
+  syncSingleFeatureGeometryFromXY,
+  syncFeaturesGeometryFromXY,
+  countXYGeometryMismatches,
+  isBoundsOutOfGeographicRange,
+} from '../core/coordinateSync';
 import {
   TableQueryConfig,
   FilterOperator,
@@ -118,6 +129,13 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   const [isExportingGdb, setIsExportingGdb] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
+  // X/Y column <-> Map geometry synchronization & safe CRS override
+  const [coordXCol, setCoordXCol] = useState('');
+  const [coordYCol, setCoordYCol] = useState('');
+  const [autoSyncXY, setAutoSyncXY] = useState(true);
+  const [draftCRSCode, setDraftCRSCode] = useState<string>('');
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
   useEffect(() => {
     if (isOpen && dataset) {
       setActiveDatasetId(dataset.id);
@@ -155,6 +173,20 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     setSelectedRowIndices(new Set());
     setShowSelectedOnly(false);
     setSavedNotice(null);
+    setSyncNotice(null);
+    const detectedXY = detectXYColumnsFromDataset(
+      currentSource.fields,
+      currentSource.geojson?.features || [],
+    );
+    setCoordXCol(detectedXY?.xCol || '');
+    setCoordYCol(detectedXY?.yCol || '');
+    const canAutoSync =
+      Boolean(detectedXY) &&
+      (currentSource.isNonSpatial ||
+        currentSource.geometryType === 'Point' ||
+        currentSource.geometryType === 'Unknown');
+    setAutoSyncXY(canAutoSync);
+    setDraftCRSCode(currentSource.detectedCRS?.code || '');
     if (currentSource.isNonSpatial) {
       setExportFormat('csv');
     }
@@ -200,6 +232,27 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
       0
     );
   }, [draftFeatures, findValue, replaceColumn, targetEditRowIndices]);
+
+  const activeCRSInfo = useMemo(
+    () => (draftCRSCode ? getCRSByCode(draftCRSCode) : null) || currentSource?.detectedCRS || null,
+    [draftCRSCode, currentSource],
+  );
+
+  const xyMismatchCount = useMemo(() => {
+    if (!coordXCol || !coordYCol || draftFeatures.length === 0) return 0;
+    return countXYGeometryMismatches(draftFeatures, coordXCol, coordYCol);
+  }, [draftFeatures, coordXCol, coordYCol]);
+
+  const draftBounds = useMemo(() => {
+    if (!currentSource || draftFeatures.length === 0) return null;
+    if (currentSource.isNonSpatial && xyMismatchCount === 0) return null;
+    return computeGeoJSONBounds({ type: 'FeatureCollection', features: draftFeatures });
+  }, [draftFeatures, currentSource, xyMismatchCount]);
+
+  const hasGeographicCRSMismatch = useMemo(() => {
+    if (!activeCRSInfo?.isGeographic || !draftBounds) return false;
+    return isBoundsOutOfGeographicRange(draftBounds);
+  }, [activeCRSInfo, draftBounds]);
 
   if (!isOpen || !currentSource) return null;
 
@@ -292,12 +345,29 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   };
 
   const buildUpdatedDataset = (): SpatialDataset => {
+    let workingFeatures = draftFeatures;
+    let syncedOnSave = 0;
+
+    if (autoSyncXY && coordXCol && coordYCol) {
+      const syncResult = syncFeaturesGeometryFromXY(draftFeatures, coordXCol, coordYCol);
+      workingFeatures = syncResult.features;
+      syncedOnSave = syncResult.updatedCount;
+    }
+
     const geojson = {
       type: 'FeatureCollection',
-      features: draftFeatures,
+      features: workingFeatures,
     };
-    const crsCode = currentSource.detectedCRS?.code || 'EPSG:4326';
-    const bounds = currentSource.isNonSpatial
+    const nextGeomType = detectGeometryType(geojson);
+    const hasValidGeometry = nextGeomType !== 'Unknown';
+    const nextIsNonSpatial = hasValidGeometry ? false : currentSource.isNonSpatial;
+
+    const assignedCRS = (draftCRSCode ? getCRSByCode(draftCRSCode) : null) || currentSource.detectedCRS;
+    const crsChanged = Boolean(
+      assignedCRS && assignedCRS.code !== currentSource.detectedCRS?.code
+    );
+    const crsCode = assignedCRS?.code || 'EPSG:4326';
+    const bounds = nextIsNonSpatial
       ? ([0, 0, 0, 0] as [number, number, number, number])
       : computeGeoJSONBounds(geojson);
     const derivedFields = extractSchemaFields(geojson);
@@ -306,9 +376,13 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
       const found = derivedFields.find((f) => f.name === df.name);
       return found ? { ...found, type: df.type } : df;
     });
-    const validationIssues = currentSource.isNonSpatial
+    const validationIssues = nextIsNonSpatial
       ? []
       : validateDatasetGeometries(geojson, crsCode);
+
+    if (syncedOnSave > 0) {
+      setDraftFeatures(workingFeatures);
+    }
 
     return {
       ...currentSource,
@@ -316,10 +390,14 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
       schemaName: draftSchema.trim() || 'public',
       tableComment: draftComment.trim() || undefined,
       primaryKeyColumn: draftPk.trim() || undefined,
-      featureCount: draftFeatures.length,
+      featureCount: workingFeatures.length,
       fields: mergedFields,
       bounds,
       geojson,
+      isNonSpatial: nextIsNonSpatial,
+      geometryType: hasValidGeometry ? nextGeomType : currentSource.geometryType,
+      detectedCRS: assignedCRS || null,
+      crsStatus: crsChanged ? 'verified' : currentSource.crsStatus,
       validationIssues,
       status: validationIssues.some((i) => i.severity === 'error')
         ? 'invalid'
@@ -329,15 +407,38 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     };
   };
 
+  const handleSyncAllXYToGeometry = () => {
+    if (!coordXCol || !coordYCol) return;
+    const syncResult = syncFeaturesGeometryFromXY(draftFeatures, coordXCol, coordYCol);
+    setDraftFeatures(syncResult.features);
+    setSyncNotice(
+      syncResult.updatedCount > 0
+        ? isFr
+          ? `${syncResult.updatedCount.toLocaleString()} point(s) repositionné(s) depuis ${coordXCol} / ${coordYCol}. Cliquez sur « Appliquer à l’Atelier » pour mettre à jour la carte.`
+          : `Repositioned ${syncResult.updatedCount.toLocaleString()} point(s) from ${coordXCol} / ${coordYCol}. Click "Save to Workspace" to update the map.`
+        : isFr
+        ? `Toutes les géométries correspondent déjà à ${coordXCol} / ${coordYCol}.`
+        : `All Point geometries already match ${coordXCol} / ${coordYCol}.`
+    );
+  };
+
   const handleSave = () => {
     const updated = buildUpdatedDataset();
     onSaveDataset(updated);
+    const outOfRangeAfterSave =
+      Boolean(updated.detectedCRS?.isGeographic) &&
+      !updated.isNonSpatial &&
+      isBoundsOutOfGeographicRange(updated.bounds);
     setSavedNotice(
-      isFr
-        ? `Modifications enregistrées pour "${updated.name}".`
-        : `Saved edits for "${updated.name}".`
+      outOfRangeAfterSave
+        ? isFr
+          ? `Modifications enregistrées pour « ${updated.name} ». Attention : les coordonnées dépassent ±180/±90° pour ${updated.detectedCRS?.code} — assignez un SCR projeté (ex. EPSG:26192).`
+          : `Saved "${updated.name}". Note: coordinates exceed ±180/±90° for ${updated.detectedCRS?.code} — assign a projected CRS (e.g., EPSG:26192).`
+        : isFr
+        ? `Modifications enregistrées et carte synchronisée pour « ${updated.name} ».`
+        : `Saved edits and updated map coordinates for "${updated.name}".`
     );
-    setTimeout(() => setSavedNotice(null), 3000);
+    setTimeout(() => setSavedNotice(null), 5000);
   };
 
   const handleExportGdbZip = async (scope: 'current' | 'all_gdb') => {
@@ -373,18 +474,28 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   const updateCell = (rowIdx: number, fieldName: string, rawVal: string, type: AttributeField['type']) => {
     setDraftFeatures((prev) => {
       const next = [...prev];
-      const feat = { ...next[rowIdx], properties: { ...(next[rowIdx].properties || {}) } };
+      const baseFeat = { ...next[rowIdx], properties: { ...(next[rowIdx].properties || {}) } };
       if (rawVal === '') {
-        feat.properties[fieldName] = null;
+        baseFeat.properties[fieldName] = null;
       } else if (type === 'number') {
         const parsed = Number(rawVal);
-        feat.properties[fieldName] = Number.isFinite(parsed) ? parsed : rawVal;
+        baseFeat.properties[fieldName] = Number.isFinite(parsed) ? parsed : rawVal;
       } else if (type === 'boolean') {
-        feat.properties[fieldName] = rawVal.toLowerCase() === 'true' || rawVal === '1';
+        baseFeat.properties[fieldName] = rawVal.toLowerCase() === 'true' || rawVal === '1';
       } else {
-        feat.properties[fieldName] = rawVal;
+        baseFeat.properties[fieldName] = rawVal;
       }
-      next[rowIdx] = feat;
+
+      if (
+        autoSyncXY &&
+        coordXCol &&
+        coordYCol &&
+        (fieldName === coordXCol || fieldName === coordYCol)
+      ) {
+        next[rowIdx] = syncSingleFeatureGeometryFromXY(baseFeat, coordXCol, coordYCol).feature;
+      } else {
+        next[rowIdx] = baseFeat;
+      }
       return next;
     });
   };
@@ -506,6 +617,13 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     let matchedCells = 0;
     let changedCells = 0;
 
+    const isCoordEdit =
+      autoSyncXY &&
+      Boolean(coordXCol) &&
+      Boolean(coordYCol) &&
+      (replaceColumn === coordXCol || replaceColumn === coordYCol);
+    let movedGeoms = 0;
+
     const updatedFeatures = draftFeatures.map((feature, rowIdx) => {
       if (!targetSet.has(rowIdx)) return feature;
 
@@ -556,10 +674,16 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
 
       if (Object.is(currentValue, nextValue)) return feature;
       changedCells++;
-      return {
+      const updatedFeature = {
         ...feature,
         properties: { ...(feature.properties || {}), [replaceColumn]: nextValue },
       };
+      if (isCoordEdit) {
+        const synced = syncSingleFeatureGeometryFromXY(updatedFeature, coordXCol, coordYCol);
+        if (synced.updated) movedGeoms++;
+        return synced.feature;
+      }
+      return updatedFeature;
     });
 
     if (changedCells > 0) setDraftFeatures(updatedFeatures);
@@ -576,11 +700,18 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
         ? 'toutes les lignes'
         : 'all rows';
 
+    const geomNote =
+      movedGeoms > 0
+        ? isFr
+          ? ` • ${movedGeoms.toLocaleString()} point(s) repositionné(s)`
+          : ` • ${movedGeoms.toLocaleString()} map point(s) repositioned`
+        : '';
+
     setReplaceResult(
       changedCells > 0
         ? isFr
-          ? `${changedCells} cellule(s) modifiée(s) sur ${targetSet.size} (${scopeLabel}).`
-          : `Updated ${changedCells} cell${changedCells === 1 ? '' : 's'} across ${targetSet.size} (${scopeLabel}).`
+          ? `${changedCells} cellule(s) modifiée(s) sur ${targetSet.size} (${scopeLabel})${geomNote}.`
+          : `Updated ${changedCells} cell${changedCells === 1 ? '' : 's'} across ${targetSet.size} (${scopeLabel})${geomNote}.`
         : matchedCells > 0
         ? isFr
           ? 'Correspondances trouvées, mais aucune valeur n’a changé.'
@@ -637,6 +768,8 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
       })
     );
     if (draftPk === oldName) setDraftPk(nextName);
+    if (coordXCol === oldName) setCoordXCol(nextName);
+    if (coordYCol === oldName) setCoordYCol(nextName);
   };
 
   const handleChangeColumnType = (colName: string, nextType: AttributeField['type']) => {
@@ -681,7 +814,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] font-mono text-stone-400 mt-0.5">
-                {draftFeatures.length.toLocaleString()} {isFr ? 'lignes' : 'rows'} &bull; {draftFields.length} {isFr ? 'colonnes' : 'columns'} &bull; {currentSource.detectedCRS?.code || 'Tabular'}
+                {draftFeatures.length.toLocaleString()} {isFr ? 'lignes' : 'rows'} &bull; {draftFields.length} {isFr ? 'colonnes' : 'columns'} &bull; {activeCRSInfo?.code || 'Tabular'}
               </p>
             </div>
           </div>
@@ -909,6 +1042,128 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* X/Y -> Map Geometry Synchronization Bar */}
+              {(currentSource.isNonSpatial || currentSource.geometryType === 'Point' || currentSource.geometryType === 'Unknown' || Boolean(coordXCol && coordYCol)) && (
+                <div className={`px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs font-mono ${
+                  theme === 'light'
+                    ? 'bg-white border-[#D4DFD3] text-stone-800'
+                    : 'bg-[#101917] border-stone-800 text-stone-200'
+                }`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-sans font-semibold text-emerald-500">
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>{isFr ? 'Synchroniser X/Y → Carte' : 'Sync X/Y → Map'}</span>
+                    </span>
+                    <select
+                      value={coordXCol}
+                      onChange={(e) => setCoordXCol(e.target.value)}
+                      className={`rounded-md px-2 py-1 text-[11px] border ${
+                        theme === 'light'
+                          ? 'bg-[#F7FAF5] border-[#C2D2C2] text-stone-900'
+                          : 'bg-stone-900 border-stone-700 text-stone-100'
+                      }`}
+                      title="X / Longitude / Easting column"
+                    >
+                      <option value="">{isFr ? 'Colonne X…' : 'X column…'}</option>
+                      {draftFields.map((f) => (
+                        <option key={`xy-x-${f.name}`} value={f.name}>X: {f.name}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={coordYCol}
+                      onChange={(e) => setCoordYCol(e.target.value)}
+                      className={`rounded-md px-2 py-1 text-[11px] border ${
+                        theme === 'light'
+                          ? 'bg-[#F7FAF5] border-[#C2D2C2] text-stone-900'
+                          : 'bg-stone-900 border-stone-700 text-stone-100'
+                      }`}
+                      title="Y / Latitude / Northing column"
+                    >
+                      <option value="">{isFr ? 'Colonne Y…' : 'Y column…'}</option>
+                      {draftFields.map((f) => (
+                        <option key={`xy-y-${f.name}`} value={f.name}>Y: {f.name}</option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-sans cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoSyncXY}
+                        onChange={(e) => setAutoSyncXY(e.target.checked)}
+                        className="accent-emerald-500 rounded"
+                      />
+                      <span>{isFr ? 'Auto sur édition' : 'Auto on edit'}</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {xyMismatchCount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-500 text-[10px] font-semibold">
+                        {xyMismatchCount.toLocaleString()} {isFr ? 'non synchronisé(s)' : 'out of sync'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!coordXCol || !coordYCol}
+                      onClick={handleSyncAllXYToGeometry}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-600/50 bg-emerald-600/15 hover:bg-emerald-600/25 disabled:opacity-40 text-emerald-500 text-[11px] font-sans font-semibold cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{isFr ? 'Repositionner' : 'Apply to Map'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {syncNotice && (
+                <div className="px-3.5 py-2 rounded-xl border border-emerald-600/40 bg-emerald-950/30 text-emerald-300 text-xs flex items-center justify-between gap-2">
+                  <span>{syncNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSyncNotice(null)}
+                    className="text-emerald-400 hover:text-emerald-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Geographic CRS Mismatch Warning & Safe Assign Override */}
+              {hasGeographicCRSMismatch && (
+                <div className="px-3.5 py-2.5 rounded-xl border border-amber-500/50 bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className={theme === 'light' ? 'text-stone-800' : 'text-amber-100'}>
+                      <span className="font-semibold">
+                        {isFr
+                          ? `Les coordonnées dépassent ±180°/±90° pour ${activeCRSInfo?.code}.`
+                          : `Coordinates exceed ±180°/±90° for ${activeCRSInfo?.code}.`}
+                      </span>{' '}
+                      <span className="opacity-85">
+                        {isFr
+                          ? 'Assignez le vrai SCR projeté (sans reprojection) pour éviter les erreurs non finies :'
+                          : 'Assign the true projected CRS (without reprojecting) to prevent non-finite transform errors:'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { code: 'EPSG:26192', label: 'EPSG:26192 (Sud Maroc)' },
+                      { code: 'EPSG:26191', label: 'EPSG:26191 (Nord Maroc)' },
+                      { code: 'EPSG:32629', label: 'EPSG:32629 (UTM 29N)' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => setDraftCRSCode(opt.code)}
+                        className="px-2 py-1 rounded-md border border-amber-500/60 bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-mono font-semibold cursor-pointer"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Selection Bar & Multi-Format Export */}
               <div className={`px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs font-mono ${

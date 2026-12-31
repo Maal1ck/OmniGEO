@@ -22,9 +22,18 @@ export function reprojectCoordinate(
     throw new Error(`Invalid coordinate [${x}, ${y}]`);
   }
 
+  const fromInfo = getCRSByCode(fromCRS);
+  if (fromInfo?.isGeographic && (y < -90 || y > 90)) {
+    throw new Error(
+      `Reprojection resulted in non-finite coordinates from ${fromCRS} to ${toCRS}: latitude ${y} at [${x}, ${y}] is outside [-90, 90]. Use "Assign CRS only" to relabel projected data (e.g., EPSG:26192) instead of reprojecting.`
+    );
+  }
+
   const p = proj4(fromCRS, toCRS, [x, y]);
   if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
-    throw new Error(`Reprojection resulted in non-finite coordinates from ${fromCRS} to ${toCRS}`);
+    throw new Error(
+      `Reprojection resulted in non-finite coordinates from ${fromCRS} to ${toCRS} for [${x}, ${y}]. Verify the source CRS or use "Assign CRS only" if the coordinates are already in ${toCRS}.`
+    );
   }
 
   // Round to 7 decimal places for geographic or 3 for projected to avoid floating noise

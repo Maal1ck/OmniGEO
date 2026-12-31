@@ -140,6 +140,30 @@ select:hover:not(:disabled) {
   border-color: #c7c7c7 !important;
 }
 
+select:focus-visible {
+  outline: none;
+  border-color: #3ecf8e !important;
+  box-shadow: 0 0 0 2px rgba(62, 207, 142, 0.22);
+}
+
+[data-theme="light"] select {
+  background-color: #ffffff;
+  color: #171717;
+  border-color: #dfdfdf;
+}
+
+[data-theme="light"] select option,
+[data-theme="light"] select optgroup {
+  background-color: #ffffff;
+  color: #171717;
+}
+
+[data-theme="dark"] select {
+  background-color: #1c1c1c;
+  color: #ffffff;
+  border-color: #363636;
+}
+
 [data-theme="dark"] select:hover:not(:disabled) {
   border-color: #4d4d4d !important;
 }

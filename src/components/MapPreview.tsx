@@ -731,7 +731,9 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
       return;
     }
 
-    const currentKey = datasets.map(d => `${d.id}:${d.featureCount}`).join('|');
+    const currentKey = datasets
+      .map(d => `${d.id}:${d.featureCount}:${d.detectedCRS?.code || ''}:${d.bounds?.map(n => (Number.isFinite(n) ? n.toFixed(4) : 'x')).join(',') || ''}`)
+      .join('|');
     if (currentKey !== lastFittedKeyRef.current) {
       lastFittedKeyRef.current = currentKey;
       const timer = setTimeout(() => {
