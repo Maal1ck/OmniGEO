@@ -39,8 +39,9 @@ import { LicenseStatus } from '../core/licenseClient';
 import { PRESET_PROFILES } from '../core/presets';
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
+import { UiSelect } from './UiSelect';
 
-export type NavTab = 'craft' | 'workspace' | 'explore' | 'map' | 'monitor' | 'scripts' | 'showcase';
+export type NavTab = 'craft' | 'workspace' | 'explore' | 'dashboard' | 'map' | 'monitor' | 'scripts' | 'showcase';
 
 interface HeaderProps {
   activeTab: NavTab;
@@ -130,18 +131,19 @@ export const Header: React.FC<HeaderProps> = ({
     craft: { step: '01', title: t.header.workspaceTab, hint: sh.hintWorkspace },
     workspace: { step: '01', title: t.header.workspaceTab, hint: sh.hintWorkspace },
     explore: { step: '02', title: t.header.exploreTab, hint: sh.hintExplore },
-    map: { step: '03', title: t.header.mapTab, hint: sh.hintMap },
-    monitor: { step: '04', title: t.header.monitorTab, hint: sh.hintMonitor },
+    dashboard: { step: '03', title: t.header.dashboardTab, hint: sh.hintDashboard },
+    map: { step: '04', title: t.header.mapTab, hint: sh.hintMap },
+    monitor: { step: '05', title: t.header.monitorTab, hint: sh.hintMonitor },
     scripts: { title: t.header.scriptsTab, hint: sh.hintScripts },
     showcase: { title: t.header.showcaseTab, hint: sh.hintShowcase },
   };
   const section = SECTIONS[activeTab];
 
   return (
-    <header className={`h-[60px] shrink-0 border-b select-none z-[100] sticky top-0 flex items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5 backdrop-blur-md transition-colors ${
+    <header className={`h-[60px] shrink-0 border-b select-none z-[100] sticky top-0 flex items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 transition-colors ${
       theme === 'light'
-        ? 'bg-[#F7FAF5]/95 border-[#D4DFD3] text-[#141F1D]'
-        : 'bg-[#0D1413]/95 border-white/[0.06] text-stone-100'
+        ? 'bg-white border-[#ededed] text-[#171717]'
+        : 'bg-[#1c1c1c] border-[#2e2e2e] text-white'
     }`}>
       {/* Left: current section (brand + navigation live in the side rail) */}
       <div className="flex min-w-0 items-center gap-2 sm:gap-4">
@@ -150,10 +152,10 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
         <div className="min-w-0 flex items-baseline gap-2 sm:gap-3">
           {section.step && (
-            <span className="font-mono text-[11px] font-semibold tracking-[0.18em] text-[var(--og-accent)]">{section.step}</span>
+            <span className="font-mono text-[11px] font-medium tracking-[0.08em] text-[#707070] dark:text-[#9a9a9a]">{section.step}</span>
           )}
-          <h1 className="truncate font-display text-[18px] font-bold tracking-[-0.03em] text-[var(--og-fg)]">{section.title}</h1>
-          <span className="hidden 2xl:inline truncate text-xs text-[var(--og-fg-3)]">{section.hint}</span>
+          <h1 className="truncate font-display text-[18px] font-medium tracking-[-0.025em] text-[var(--og-fg)]">{section.title}</h1>
+          <span className="hidden 2xl:inline truncate text-[13px] text-[var(--og-fg-3)]">{section.hint}</span>
         </div>
       </div>
 
@@ -174,23 +176,23 @@ export const Header: React.FC<HeaderProps> = ({
                 ? (lang === 'fr' ? `Annuler : ${undoLabel}` : `Undo: ${undoLabel}`)
                 : (lang === 'fr' ? 'Annuler' : 'Undo')
             }
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-40 disabled:cursor-not-allowed ${
+            className={`flex h-9 items-center gap-1.5 rounded-[6px] border px-3 text-[13px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3ecf8e] disabled:opacity-40 disabled:cursor-not-allowed ${
               canUndo
                 ? theme === 'light'
-                  ? 'border-amber-500/40 bg-amber-50 text-amber-900 hover:bg-amber-100 shadow-xs'
-                  : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                  ? 'border-[#c7c7c7] bg-white text-[#171717] hover:bg-[#fafafa]'
+                  : 'border-[#404040] bg-[#202020] text-white hover:bg-[#2a2a2a]'
                 : theme === 'light'
-                  ? 'border-[#D4DFD3] bg-white text-stone-500 shadow-xs'
-                  : 'border-white/[0.08] bg-white/[0.03] text-stone-500'
+                  ? 'border-[#ededed] bg-white text-[#9a9a9a]'
+                  : 'border-[#2e2e2e] bg-[#1c1c1c] text-[#707070]'
             }`}
           >
             <Undo2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline font-semibold">
+            <span className="hidden sm:inline font-medium">
               {lang === 'fr' ? 'Annuler' : lang === 'ar' ? 'تراجع' : 'Undo'}
             </span>
             {canUndo && undoCount > 0 && (
-              <span className={`hidden md:inline rounded px-1 py-0.5 font-mono text-[10px] leading-none ${
-                theme === 'light' ? 'bg-amber-200/70 text-amber-900' : 'bg-amber-500/20 text-amber-200'
+              <span className={`hidden md:inline rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                theme === 'light' ? 'bg-[#fafafa] text-[#707070] border border-[#ededed]' : 'bg-[#2a2a2a] text-[#d4d4d4]'
               }`}>
                 {undoCount}
               </span>
@@ -204,28 +206,28 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setIsLangOpen(!isLangOpen)}
             aria-expanded={isLangOpen}
             aria-label={lang === 'fr' ? 'Changer de langue' : lang === 'ar' ? 'تغيير اللغة' : 'Change language'}
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+            className={`flex h-9 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-medium transition-colors ${
               isLangOpen
                 ? theme === 'light'
-                  ? 'border-amber-600/50 bg-amber-50 text-amber-900 font-bold'
-                  : 'border-amber-500/50 bg-amber-500/10 text-amber-400'
+                  ? 'border-[#3ecf8e] bg-[#eefbf5] text-[#171717] ring-2 ring-[#3ecf8e]/20'
+                  : 'border-[#3ecf8e] bg-[#3ecf8e]/12 text-white ring-2 ring-[#3ecf8e]/20'
                 : theme === 'light'
-                  ? 'border-[#D4DFD3] bg-white text-stone-800 hover:bg-[#EBF3E8] hover:text-stone-950 shadow-xs'
-                  : 'border-white/[0.08] bg-white/[0.04] text-stone-300 hover:bg-white/[0.08] hover:text-stone-100'
+                  ? 'border-[#dfdfdf] bg-white text-[#171717] hover:border-[#c7c7c7] hover:bg-[#fafafa]'
+                  : 'border-[#363636] bg-[#1c1c1c] text-[#d4d4d4] hover:border-[#4d4d4d] hover:text-white'
             }`}
           >
-            <Globe className={`h-3.5 w-3.5 shrink-0 ${isLangOpen ? (theme === 'light' ? 'text-amber-700' : 'text-amber-400') : (theme === 'light' ? 'text-stone-500' : 'text-stone-400')}`} />
+            <Globe className={`h-3.5 w-3.5 shrink-0 ${isLangOpen ? 'text-[#24b47e]' : (theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]')}`} />
             <span className="font-semibold">{lang === 'en' ? 'EN' : lang === 'fr' ? 'FR' : 'عربي'}</span>
-            <ChevronDown className={`h-3 w-3 transition-transform duration-150 ${theme === 'light' ? 'text-stone-500' : 'text-stone-400'} ${isLangOpen ? 'rotate-180' : ''}`} />
+            <ChevronDown className={`h-3 w-3 transition-transform duration-150 ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'} ${isLangOpen ? 'rotate-180' : ''}`} />
           </button>
 
           {isLangOpen && (
             <div
               role="menu"
-              className={`absolute right-0 top-full mt-1.5 w-40 rounded-xl border p-1 shadow-2xl z-50 animate-in fade-in-0 zoom-in-95 duration-100 ${
+              className={`absolute right-0 top-full mt-1.5 w-44 rounded-[8px] border p-1 z-50 ${
                 theme === 'light'
-                  ? 'bg-white border-[#D4DFD3] text-stone-900 shadow-stone-400/20'
-                  : 'bg-[#101917] border-stone-800 text-stone-200 shadow-stone-950/70'
+                  ? 'bg-white border-[#dfdfdf] text-[#171717] shadow-[0_8px_24px_rgba(0,0,0,0.08)]'
+                  : 'bg-[#202020] border-[#363636] text-white shadow-[0_8px_24px_rgba(0,0,0,0.45)]'
               }`}
             >
               {[
@@ -243,31 +245,29 @@ export const Header: React.FC<HeaderProps> = ({
                       setLang(item.code);
                       setIsLangOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-[5px] text-xs font-medium transition-colors ${
                       isActive
                         ? theme === 'light'
-                          ? 'bg-[#FBE6CA] text-[#8B3315] font-bold border border-[#F3AA56]'
-                          : 'bg-[#182623] text-amber-300 font-semibold'
+                          ? 'bg-[#eefbf5] text-[#146c4d] font-semibold'
+                          : 'bg-[#3ecf8e]/15 text-[#3ecf8e] font-semibold'
                         : theme === 'light'
-                          ? 'text-stone-700 hover:bg-[#EBF3E8] hover:text-stone-950'
-                          : 'text-stone-400 hover:bg-[#15211F] hover:text-stone-200'
+                          ? 'text-[#171717] hover:bg-[#fafafa]'
+                          : 'text-[#d4d4d4] hover:bg-[#2a2a2a]'
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-mono px-1 py-0.5 rounded border ${
+                      <span className={`text-[10px] font-mono px-1 py-0.5 rounded-[4px] border ${
                         isActive
-                          ? theme === 'light'
-                            ? 'border-amber-600/40 bg-amber-100 text-amber-800 font-bold'
-                            : 'border-amber-600/40 bg-amber-500/10 text-amber-500 font-bold'
+                          ? 'border-[#3ecf8e]/50 bg-[#3ecf8e]/15 text-[#146c4d] dark:text-[#3ecf8e] font-semibold'
                           : theme === 'light'
-                            ? 'border-[#C2D2C2] text-stone-600'
-                            : 'border-stone-700/50 text-stone-500'
+                            ? 'border-[#dfdfdf] text-[#707070]'
+                            : 'border-[#363636] text-[#9a9a9a]'
                       }`}>
                         {item.short}
                       </span>
                       <span>{item.label}</span>
                     </div>
-                    {isActive && <Check className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
+                    {isActive && <Check className="w-3.5 h-3.5 text-[#24b47e] shrink-0" />}
                   </button>
                 );
               })}
@@ -281,7 +281,7 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={toggleTheme}
           className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 ${
             theme === 'light'
-              ? 'border-[#D4DFD3] bg-white text-stone-700 hover:bg-[#EBF3E8] hover:text-stone-950 shadow-xs'
+              ? 'border-[#dfdfdf] bg-white text-stone-700 hover:bg-[#f4f4f4] hover:text-stone-950 shadow-xs'
               : 'border-transparent text-stone-400 hover:bg-white/[0.06] hover:text-stone-100'
           }`}
           title={
@@ -320,62 +320,57 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setIsToolsOpen(!isToolsOpen)}
             title={t.header.toolsAndPresets}
             aria-label={t.header.toolsAndPresets}
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+            className={`flex h-9 items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-medium transition-colors ${
               isToolsOpen || hasCertificate
                 ? theme === 'light'
-                  ? 'border-[#C6D6C6] bg-[#DFE7DD] text-stone-900 font-semibold shadow-xs'
-                  : 'border-white/[0.12] bg-white/[0.06] text-stone-100'
+                  ? 'border-[#3ecf8e] bg-[#eefbf5] text-[#171717] font-semibold'
+                  : 'border-[#3ecf8e] bg-[#3ecf8e]/12 text-white'
                 : theme === 'light'
-                  ? 'border-[#D4DFD3] bg-white text-stone-800 hover:bg-[#EBF3E8] hover:text-stone-950 shadow-xs'
-                  : 'border-transparent text-stone-300 hover:bg-white/[0.06]'
+                  ? 'border-[#dfdfdf] bg-white text-[#171717] hover:border-[#c7c7c7] hover:bg-[#fafafa]'
+                  : 'border-[#363636] bg-[#1c1c1c] text-[#d4d4d4] hover:border-[#4d4d4d]'
             }`}
           >
             <Settings2 className="h-4 w-4 xl:hidden" />
             <span className="hidden xl:inline">{t.header.toolsAndPresets}</span>
-            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${theme === 'light' ? 'text-stone-500' : 'text-stone-500'} ${isToolsOpen ? 'rotate-180' : ''}`} />
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'} ${isToolsOpen ? 'rotate-180' : ''}`} />
             {hasCertificate && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span className="w-2 h-2 rounded-full bg-[#3ecf8e]" />
             )}
           </button>
 
           {/* Tools Menu Popover */}
           {isToolsOpen && (
-            <div className={`absolute right-0 mt-2 w-72 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-2xl border p-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-xs font-sans shadow-2xl ${
+            <div className={`absolute right-0 mt-2 w-72 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-[8px] border p-2 z-50 text-xs font-sans ${
               theme === 'light'
-                ? 'bg-white border-[#D4DFD3] text-stone-900 shadow-stone-400/25'
-                : 'bg-[#131D1B] border-stone-700/80 text-stone-200 shadow-stone-950/80'
+                ? 'bg-white border-[#dfdfdf] text-[#171717] shadow-[0_8px_24px_rgba(0,0,0,0.08)]'
+                : 'bg-[#202020] border-[#363636] text-white shadow-[0_8px_24px_rgba(0,0,0,0.45)]'
             }`}>
               {/* Presets Sub-section */}
-              <div className={`p-2 border-b ${theme === 'light' ? 'border-[#E1E8DF]' : 'border-stone-800'}`}>
+              <div className={`p-2 border-b ${theme === 'light' ? 'border-[#ededed]' : 'border-[#2e2e2e]'}`}>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className={`text-[10px] font-mono uppercase font-semibold tracking-wider flex items-center space-x-1 ${theme === 'light' ? 'text-stone-600' : 'text-stone-400'}`}>
-                    <Bookmark className="w-3 h-3 text-amber-500" />
+                  <span className={`text-[10px] font-mono uppercase font-semibold tracking-wider flex items-center space-x-1 ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
+                    <Bookmark className="w-3 h-3 text-[#24b47e]" />
                     <span>{t.header.activePreset}</span>
                   </span>
-                  <span className={`text-[10px] font-mono font-bold ${theme === 'light' ? 'text-amber-800' : 'text-amber-400'}`}>{settings.targetCRS}</span>
+                  <span className={`text-[10px] font-mono font-semibold ${theme === 'light' ? 'text-[#146c4d]' : 'text-[#3ecf8e]'}`}>{settings.targetCRS}</span>
                 </div>
-                <select
+                <UiSelect
+                  compact
                   value={selectedPresetId}
-                  onChange={(e) => {
-                    const p = PRESET_PROFILES.find(pr => pr.id === e.target.value);
+                  onChange={(val) => {
+                    const p = PRESET_PROFILES.find((pr) => pr.id === val);
                     if (p) onSelectPreset(p);
                   }}
-                  className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:border-amber-500 cursor-pointer border ${
-                    theme === 'light'
-                      ? 'bg-[#F5F9F3] border-[#C2D2C2] text-stone-900'
-                      : 'bg-[#0C1312] border-stone-700 text-stone-100'
-                  }`}
-                >
-                  {PRESET_PROFILES.map((p) => (
-                    <option key={p.id} value={p.id} className={theme === 'light' ? 'bg-white text-stone-900' : 'bg-stone-900 text-stone-100'}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel={t.header.activePreset}
+                  options={PRESET_PROFILES.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                  }))}
+                />
               </div>
 
               {/* Specialized GIS Integrity Tools */}
-              <div className={`py-1.5 space-y-0.5 border-b ${theme === 'light' ? 'border-[#E1E8DF]' : 'border-stone-800'}`}>
+              <div className={`py-1.5 space-y-0.5 border-b ${theme === 'light' ? 'border-[#ededed]' : 'border-stone-800'}`}>
                 <button
                   onClick={() => {
                     setIsToolsOpen(false);
@@ -383,8 +378,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                     theme === 'light'
-                      ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                      : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                      ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                      : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                   }`}
                 >
                   <Stethoscope className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -402,8 +397,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                     }`}
                   >
                     <SlidersHorizontal className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -427,8 +422,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                     theme === 'light'
-                      ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-orange-800'
-                      : 'hover:bg-[#1B2926] text-stone-200 hover:text-orange-300'
+                      ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-orange-800'
+                      : 'hover:bg-[#262626] text-stone-200 hover:text-orange-300'
                   }`}
                 >
                   <TableProperties className="w-4 h-4 text-orange-500 flex-shrink-0" />
@@ -466,8 +461,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                     }`}
                   >
                     <Layers className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -486,8 +481,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-purple-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-purple-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-purple-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-purple-300'
                     }`}
                   >
                     <GitMerge className="w-4 h-4 text-purple-500 flex-shrink-0" />
@@ -510,8 +505,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-indigo-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-indigo-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-indigo-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-indigo-300'
                     }`}
                   >
                     <Database className="w-4 h-4 text-indigo-500 flex-shrink-0" />
@@ -529,8 +524,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                     theme === 'light'
-                      ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                      : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                      ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                      : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                   }`}
                 >
                   <FileCode2 className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -554,8 +549,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-emerald-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-emerald-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-emerald-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-emerald-300'
                     }`}
                   >
                     <KeyRound className="w-4 h-4 text-emerald-500 flex-shrink-0" />
@@ -580,8 +575,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                     }`}
                   >
                     <TableProperties className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -603,8 +598,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }}
                   className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
                     theme === 'light'
-                      ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-amber-800'
-                      : 'hover:bg-[#1B2926] text-stone-200 hover:text-amber-300'
+                      ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-amber-800'
+                      : 'hover:bg-[#262626] text-stone-200 hover:text-amber-300'
                   }`}
                 >
                   <Terminal className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -622,8 +617,8 @@ export const Header: React.FC<HeaderProps> = ({
                     }}
                     className={`w-full flex items-center space-x-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                       theme === 'light'
-                        ? 'hover:bg-[#EBF3E8] text-stone-800 hover:text-emerald-800'
-                        : 'hover:bg-[#1B2926] text-stone-200 hover:text-emerald-300'
+                        ? 'hover:bg-[#f4f4f4] text-stone-800 hover:text-emerald-800'
+                        : 'hover:bg-[#262626] text-stone-200 hover:text-emerald-300'
                     }`}
                   >
                     <ShieldCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
@@ -654,11 +649,11 @@ export const Header: React.FC<HeaderProps> = ({
                   className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs transition-colors ${
                     settings.isDryRun
                       ? theme === 'light'
-                        ? 'bg-[#FBE6CA] border-[#F3AA56] text-[#8B3315] font-bold'
+                        ? 'bg-[#eefbf5] border-[#3ecf8e] text-[#146c4d] font-bold'
                         : 'bg-amber-950/60 border-amber-600/70 text-amber-300 font-semibold'
                       : theme === 'light'
-                        ? 'bg-[#F5F9F3] border-[#D4DFD3] text-stone-700 hover:bg-[#EBF3E8]'
-                        : 'bg-[#0E1614] border-stone-800 text-stone-400 hover:text-stone-200'
+                        ? 'bg-[#fafafa] border-[#dfdfdf] text-stone-700 hover:bg-[#f4f4f4]'
+                        : 'bg-[#1c1c1c] border-stone-800 text-stone-400 hover:text-stone-200'
                   }`}
                 >
                   <div className="flex items-center space-x-2">
@@ -676,18 +671,18 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        {/* Primary Action: Process Batch */}
+        {/* Primary Action: Process Batch (Single Signature Emerald CTA) */}
         <button
           onClick={onStartBatch}
           disabled={datasetCount === 0 || runningJobCount > 0}
-          className="flex items-center space-x-2 rounded-lg bg-[#A3694A] px-3.5 py-2 text-xs font-semibold text-stone-950 transition-colors hover:bg-[#B47858] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-9 items-center gap-2 rounded-[6px] bg-[#3ecf8e] px-4 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#24b47e] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
           title="Execute Batch Processing Pipeline"
           aria-label={settings.isDryRun ? t.header.dryCheck : t.header.processBatch}
         >
           <Play className="w-3.5 h-3.5 fill-current" />
           <span className="hidden xl:inline">{settings.isDryRun ? t.header.dryCheck : t.header.processBatch}</span>
           {readyCount > 0 && (
-            <span className="ml-1 hidden xl:inline bg-stone-950/30 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold text-stone-950">
+            <span className="hidden xl:inline font-mono text-[11px] opacity-80">
               {readyCount}
             </span>
           )}

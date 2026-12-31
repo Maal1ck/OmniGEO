@@ -9,7 +9,7 @@ const vite = await createServer({
   server: { middlewareMode: true },
 });
 
-const { executeAttributeJoin } = await vite.ssrLoadModule('/src/core/spatialJoinEngine.ts');
+const { executeAttributeJoin, executeSpatialJoin } = await vite.ssrLoadModule('/src/core/spatialJoinEngine.ts');
 after(() => vite.close());
 
 function makeTable(id, name, rows, fields) {
@@ -33,6 +33,28 @@ function makeTable(id, name, rows, fields) {
     status: 'ready',
     addedAt: Date.now(),
     isNonSpatial: true,
+  };
+}
+
+function makeSpatialLayer(id, name, features, geometryType = 'Polygon') {
+  return {
+    id,
+    name,
+    originalFileName: `${name}.geojson`,
+    format: 'geojson',
+    sizeBytes: 1000,
+    featureCount: features.length,
+    geometryType,
+    detectedCRS: { code: 'EPSG:4326', name: 'WGS 84', proj4: '' },
+    crsStatus: 'verified',
+    bounds: [0, 0, 10, 10],
+    fields: features[0]?.properties
+      ? Object.keys(features[0].properties).map((name) => ({ name, type: 'string', sampleValues: [] }))
+      : [],
+    geojson: { type: 'FeatureCollection', features },
+    validationIssues: [],
+    status: 'ready',
+    addedAt: Date.now(),
   };
 }
 
@@ -175,4 +197,191 @@ test('single-column backward compatibility works without keyPairs', () => {
   assert.equal(result.matchedCount, 1);
   assert.equal(result.dataset.geojson.features[0].properties.src_label, 'North');
   assert.equal(result.dataset.geojson.features[1].properties.src_label, null);
+});
+
+test('normalizeKeyValue matches leading zeros, float/comma decimals, zero, and NBSP whitespace', () => {
+  const target = makeTable(
+    't-norm',
+    'target',
+    [
+      { code: '01', name: 'Dakar\u00A0  Plateau' },
+      { code: '0042', name: 'Thies' },
+      { code: '12,50', name: 'Mbour' },
+      { code: '00', name: 'Origin' },
+      { code: '12.0', name: 'FloatKey' },
+    ],
+    [
+      { name: 'code', type: 'string', sampleValues: ['01'] },
+      { name: 'name', type: 'string', sampleValues: ['Dakar'] },
+    ],
+  );
+  const source = makeTable(
+    's-norm',
+    'source',
+    [
+      { id: 1, label: 'dakar plateau', tag: 'M1' },
+      { id: 42, label: 'thies', tag: 'M2' },
+      { id: 12.5, label: 'mbour', tag: 'M3' },
+      { id: 0, label: 'origin', tag: 'M4' },
+      { id: 12, label: 'floatkey', tag: 'M5' },
+    ],
+    [
+      { name: 'id', type: 'number', sampleValues: [1] },
+      { name: 'label', type: 'string', sampleValues: ['dakar plateau'] },
+      { name: 'tag', type: 'string', sampleValues: ['M1'] },
+    ],
+  );
+
+  const result = executeAttributeJoin({
+    targetDataset: target,
+    sourceDataset: source,
+    keyPairs: [
+      { targetField: 'code', sourceField: 'id' },
+      { targetField: 'name', sourceField: 'label' },
+    ],
+    joinType: 'left',
+    selectedSourceFields: ['tag'],
+    prefix: '',
+    outputName: 'norm_joined',
+    fuzzyMatching: false,
+  });
+
+  assert.equal(result.matchedCount, 5);
+  assert.equal(result.unmatchedCount, 0);
+  assert.equal(result.matchPercentage, 100);
+  assert.deepEqual(
+    result.dataset.geojson.features.map((f) => f.properties.tag),
+    ['M1', 'M2', 'M3', 'M4', 'M5'],
+  );
+});
+
+test('fuzzy join resolves duplicate source rows instead of dropping valid matches', () => {
+  const target = makeTable(
+    't-dup',
+    'target',
+    [{ commune: 'Mboor' }],
+    [{ name: 'commune', type: 'string', sampleValues: ['Mboor'] }],
+  );
+  const source = makeTable(
+    's-dup',
+    'source',
+    [
+      { commune: 'Mbour', zone: 'West' },
+      { commune: 'Mbour', zone: 'East' },
+    ],
+    [
+      { name: 'commune', type: 'string', sampleValues: ['Mbour'] },
+      { name: 'zone', type: 'string', sampleValues: ['West'] },
+    ],
+  );
+
+  const result = executeAttributeJoin({
+    targetDataset: target,
+    sourceDataset: source,
+    keyPairs: [{ targetField: 'commune', sourceField: 'commune' }],
+    joinType: 'left',
+    selectedSourceFields: ['zone'],
+    prefix: '',
+    outputName: 'dup_fuzzy',
+    fuzzyMatching: true,
+    fuzzyThreshold: 0.75,
+  });
+
+  assert.equal(result.matchedCount, 1);
+  assert.equal(result.fuzzyMatchedCount, 1);
+  assert.equal(result.duplicateSourceKeyCount, 1);
+  assert.equal(result.dataset.geojson.features[0].properties.zone, 'West');
+});
+
+test('exact join preview computes full-dataset exact match count even when leading rows are unmatched', () => {
+  const rows = [];
+  for (let i = 0; i < 600; i++) {
+    rows.push({ code: i < 100 ? `MISS-${i}` : `HIT-${i % 10}` });
+  }
+  const target = makeTable(
+    't-prev',
+    'big_target',
+    rows,
+    [{ name: 'code', type: 'string', sampleValues: ['MISS-0'] }],
+  );
+  const source = makeTable(
+    's-prev',
+    'lookup',
+    Array.from({ length: 10 }, (_, i) => ({ code: `HIT-${i}`, ok: 'yes' })),
+    [
+      { name: 'code', type: 'string', sampleValues: ['HIT-0'] },
+      { name: 'ok', type: 'string', sampleValues: ['yes'] },
+    ],
+  );
+
+  const preview = executeAttributeJoin({
+    targetDataset: target,
+    sourceDataset: source,
+    keyPairs: [{ targetField: 'code', sourceField: 'code' }],
+    joinType: 'inner',
+    selectedSourceFields: ['ok'],
+    prefix: '',
+    outputName: 'preview',
+    fuzzyMatching: false,
+    previewMaxRows: 50,
+  });
+
+  assert.equal(preview.isEstimate, false);
+  assert.equal(preview.targetCount, 600);
+  assert.equal(preview.matchedCount, 500);
+  assert.equal(preview.unmatchedCount, 100);
+  assert.equal(preview.matchPercentage, 83.3);
+  assert.equal(preview.dataset.featureCount, 500);
+  assert.ok((preview.unmatchedTargetKeySamples?.length || 0) > 0);
+});
+
+test('spatial join detects cross-overlapping polygons and rejects point contains polygon', () => {
+  const horizontal = makeSpatialLayer('t-poly', 'horiz', [
+    {
+      type: 'Feature',
+      properties: { id: 'H' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[0, 4], [10, 4], [10, 6], [0, 6], [0, 4]]],
+      },
+    },
+  ]);
+  const vertical = makeSpatialLayer('s-poly', 'vert', [
+    {
+      type: 'Feature',
+      properties: { tag: 'V' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[4, 0], [6, 0], [6, 10], [4, 10], [4, 0]]],
+      },
+    },
+  ]);
+  const cross = executeSpatialJoin({
+    targetDataset: horizontal,
+    sourceDataset: vertical,
+    predicate: 'intersects',
+    joinType: 'left',
+    selectedSourceFields: ['tag'],
+    prefix: '',
+    outputName: 'cross',
+  });
+  assert.equal(cross.matchedCount, 1);
+
+  const pt = makeSpatialLayer('t-pt', 'pt', [
+    {
+      type: 'Feature',
+      properties: { id: 'P' },
+      geometry: { type: 'Point', coordinates: [5, 5] },
+    },
+  ], 'Point');
+  const impossibleContains = executeSpatialJoin({
+    targetDataset: pt,
+    sourceDataset: vertical,
+    predicate: 'contains',
+    joinType: 'left',
+    selectedSourceFields: ['tag'],
+    prefix: '',
+    outputName: 'pt_contains',
+  });
+  assert.equal(impossibleContains.matchedCount, 0);
 });

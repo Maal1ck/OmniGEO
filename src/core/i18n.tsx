@@ -57,6 +57,7 @@ export interface Translations {
     hintWorkspace: string;
     hintLab: string;
     hintExplore: string;
+    hintDashboard: string;
     hintMap: string;
     hintMonitor: string;
     hintScripts: string;
@@ -84,6 +85,7 @@ export interface Translations {
     workspaceTab: string;
     labTab: string;
     exploreTab: string;
+    dashboardTab: string;
     mapTab: string;
     monitorTab: string;
     scriptsTab: string;
@@ -421,6 +423,7 @@ export const translations: Record<Language, Translations> = {
       hintWorkspace: 'Import, inspect and validate files',
       hintLab: 'Target format, CRS and naming',
       hintExplore: 'Profile data, edit charts and export visuals',
+      hintDashboard: 'Interactive map, KPI indicators and editable chart presets',
       hintMap: 'Preview source against output',
       hintMonitor: 'Run the batch, read the log, export',
       hintScripts: 'Generate ArcPy and SQL enrichment',
@@ -448,6 +451,7 @@ export const translations: Record<Language, Translations> = {
       workspaceTab: 'Workspace',
       labTab: 'Conversion Lab',
       exploreTab: 'Explore & Charts',
+      dashboardTab: 'Dashboard',
       mapTab: 'Map Studio',
       monitorTab: 'Monitor',
       scriptsTab: 'ArcPy / SQL',
@@ -783,6 +787,7 @@ export const translations: Record<Language, Translations> = {
       hintWorkspace: 'Importer, inspecter et valider les fichiers',
       hintLab: 'Format cible, SCR et nommage',
       hintExplore: 'Profiler les données, créer et exporter des graphiques',
+      hintDashboard: 'Carte interactive, indicateurs KPI et graphiques modifiables',
       hintMap: 'Comparer la source et la sortie',
       hintMonitor: 'Lancer le lot, lire le journal, exporter',
       hintScripts: 'Générer des enrichissements ArcPy et SQL',
@@ -810,6 +815,7 @@ export const translations: Record<Language, Translations> = {
       workspaceTab: 'Espace de travail',
       labTab: 'Labo de conversion',
       exploreTab: 'Explorer & Graphiques',
+      dashboardTab: 'Tableau de bord',
       mapTab: 'Studio carto',
       monitorTab: 'Supervision',
       scriptsTab: 'Scripts ArcPy / SQL',
@@ -1145,6 +1151,7 @@ export const translations: Record<Language, Translations> = {
       hintWorkspace: 'استيراد الملفات وفحصها والتحقق منها',
       hintLab: 'الصيغة الهدف ونظام الإحداثيات والتسمية',
       hintExplore: 'استكشاف البيانات وتعديل الرسوم البيانية وتصديرها',
+      hintDashboard: 'خريطة تفاعلية ومؤشرات أداء ولوحة قابلة للتعديل',
       hintMap: 'مقارنة المصدر بالمخرجات',
       hintMonitor: 'شغّل الدفعة واقرأ السجل ثم صدّر',
       hintScripts: 'توليد إثراء ArcPy وSQL',
@@ -1172,6 +1179,7 @@ export const translations: Record<Language, Translations> = {
       workspaceTab: 'مساحة العمل',
       labTab: 'مختبر التحويل',
       exploreTab: 'الاستكشاف والرسوم',
+      dashboardTab: 'لوحة المعلومات',
       mapTab: 'استوديو الخرائط',
       monitorTab: 'المراقبة',
       scriptsTab: 'سكربتات ArcPy / SQL',

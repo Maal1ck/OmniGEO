@@ -16,10 +16,12 @@ import { executeConversionJob, generateBatchManifest, resolveOutputFileName } fr
 import { PRESET_PROFILES } from './core/presets';
 import { Header, NavTab } from './components/Header';
 import { SideRail, RailMeta } from './components/SideRail';
+import { RightCraftRail } from './components/RightCraftRail';
 import { StatusBar } from './components/StatusBar';
 import { CraftStudio } from './components/CraftStudio';
 import { BatchWorkspace } from './components/BatchWorkspace';
 import { ExploratoryStudio } from './components/ExploratoryStudio';
+import { DashboardStudio } from './components/DashboardStudio';
 import { MapPreview } from './components/MapPreview';
 import { JobMonitor } from './components/JobMonitor';
 import { SchemaEnrichmentStudio } from './components/SchemaEnrichmentStudio';
@@ -906,7 +908,7 @@ export default function App() {
 
   return (
     <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans antialiased transition-colors duration-200 ${
-      theme === 'light' ? 'bg-[#F3F8F1] text-[#141F1D]' : 'bg-[#0D1413] text-[#EAEEE8]'
+      theme === 'light' ? 'bg-white text-[#171717]' : 'bg-[#1c1c1c] text-white'
     }`}>
       <div className="flex flex-1 min-h-0">
       <SideRail activeTab={activeTab} setActiveTab={setActiveTab} meta={railMeta} />
@@ -1030,6 +1032,20 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'dashboard' && (
+          <DashboardStudio
+            datasets={datasets}
+            selectedDatasetId={selectedDatasetId}
+            onSelectDataset={(datasetId) => setSelectedDatasetId(datasetId)}
+            onOpenFullMap={(datasetId) => {
+              setSelectedDatasetId(datasetId);
+              setActiveTab('map');
+            }}
+            onGoToWorkspace={() => setActiveTab('workspace')}
+            onGoToExplore={() => setActiveTab('explore')}
+          />
+        )}
+
         {activeTab === 'map' && (
           <MapPreview
             dataset={selectedDataset}
@@ -1090,6 +1106,30 @@ export default function App() {
         )}
       </main>
       </div>
+      <RightCraftRail
+        datasetCount={datasets.length}
+        hasSelectedDataset={!!selectedDataset}
+        hasCertificate={!!qaqcReport}
+        targetCRS={settings.targetCRS}
+        onOpenJoinModal={() => handleOpenJoinModal()}
+        onOpenConcatenationModal={() => handleOpenConcatenationModal()}
+        onOpenSchemaHarmonizer={() => setIsHarmonizerOpen(true)}
+        onOpenAggregationModal={() => setIsAggregationModalOpen(true)}
+        onCalculateSurfaces={() => handleCalculateSurfaces('ha')}
+        onAddGeometryMetrics={() => { handleAddGeometryMetrics(); }}
+        onOpenTargetCRS={() => setIsCRSModalOpen(true)}
+        onOpenDataCleaning={() => handleOpenDataCleaning()}
+        onOpenSpatialDoctor={() => setIsDoctorOpen(true)}
+        onOpenTableEditor={() => {
+          if (selectedDataset) handleOpenGdbEditor(selectedDataset.id);
+        }}
+        onOpenAuditCertificate={() => setIsCertificateOpen(true)}
+        onOpenRelationshipMapper={() => setIsRelationshipMapperOpen(true)}
+        onOpenPostgresReport={() => handleOpenPostgresReport()}
+        onOpenPostgisModal={() => handleOpenPostgisModal()}
+        onOpenScriptStudio={() => handleOpenScriptStudio()}
+        onOpenPythonModal={() => setIsPythonModalOpen(true)}
+      />
       </div>
       <StatusBar meta={railMeta} crsMode={settings.crsMode} isDryRun={settings.isDryRun} workers={settings.maxConcurrentWorkers} />
 
@@ -1258,7 +1298,7 @@ export default function App() {
         />
       )}
       {!workspaceReady && (
-        <div role="status" className="fixed inset-0 z-[200] flex items-center justify-center bg-[#0D1413] text-sm font-medium text-stone-200">
+        <div role="status" className="fixed inset-0 z-[200] flex items-center justify-center bg-[#1c1c1c] text-sm font-medium text-stone-200">
           Restoring local workspace…
         </div>
       )}

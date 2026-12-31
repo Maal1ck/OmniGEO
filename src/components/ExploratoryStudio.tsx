@@ -44,6 +44,7 @@ import {
   profileDataset,
 } from '../core/edaEngine';
 import { ExploratoryChartCanvas } from './ExploratoryChartCanvas';
+import { UiSelect } from './UiSelect';
 import { useTheme } from '../core/theme';
 import { useI18n } from '../core/i18n';
 
@@ -59,9 +60,9 @@ interface ExploratoryStudioProps {
 
 type StudioView = 'charts' | 'profile' | 'board';
 
-const SAVED_CHARTS_KEY = 'omnigeo_eda_saved_charts_v1';
+export const SAVED_CHARTS_KEY = 'omnigeo_eda_saved_charts_v1';
 
-interface SavedChartItem {
+export interface SavedChartItem {
   id: string;
   datasetId: string;
   datasetName: string;
@@ -355,10 +356,10 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
           : exportBg === 'white'
             ? '#FFFFFF'
             : exportBg === 'dark'
-              ? '#0E1615'
+              ? '#1c1c1c'
               : theme === 'light'
                 ? '#FFFFFF'
-                : '#0E1615';
+                : '#1c1c1c';
       await exportChartPng(chartSvgRef.current, config.title || 'chart', 2, bgColor);
       showNotice(lang === 'fr' ? 'PNG 2× exporté.' : 'Exported high-DPI PNG.');
     } catch (err) {
@@ -381,17 +382,17 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
   };
 
   const isLight = theme === 'light';
-  const surfaceClass = isLight ? 'bg-white border-[#D4DFD3]' : 'bg-[#101917] border-stone-800';
-  const subtleBg = isLight ? 'bg-[#F4F8F2]' : 'bg-[#0C1312]';
-  const inputClass = `w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-amber-500 transition-colors ${
+  const surfaceClass = isLight ? 'bg-white border-[#dfdfdf]' : 'bg-[#202020] border-[#2e2e2e]';
+  const subtleBg = isLight ? 'bg-[#fafafa]' : 'bg-[#1c1c1c]';
+  const inputClass = `w-full rounded-[6px] border px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#3ecf8e] transition-colors ${
     isLight
-      ? 'bg-white border-[#C4D3C3] text-stone-900 placeholder:text-stone-400'
-      : 'bg-[#0C1312] border-stone-700 text-stone-100 placeholder:text-stone-500'
+      ? 'bg-white border-[#dfdfdf] text-[#171717] placeholder:text-[#9a9a9a]'
+      : 'bg-[#1c1c1c] border-[#363636] text-white placeholder:text-[#707070]'
   }`;
 
   if (datasets.length === 0 || !dataset || !profile || !chartResult) {
     return (
-      <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center ${isLight ? 'bg-[#F3F8F1] text-stone-900' : 'bg-[#0D1413] text-stone-100'}`}>
+      <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center ${isLight ? 'bg-white text-[#171717]' : 'bg-[#1c1c1c] text-white'}`}>
         <div className="max-w-md space-y-4">
           <div className={`mx-auto w-12 h-12 rounded-xl border flex items-center justify-center ${surfaceClass}`}>
             <BarChart3 className="w-6 h-6 text-amber-500" />
@@ -433,28 +434,27 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
   const showAggControls = !isSingleNumericChart && !isScatterChart;
 
   return (
-    <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${isLight ? 'bg-[#F3F8F1] text-stone-900' : 'bg-[#0D1413] text-stone-100'}`}>
+    <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${isLight ? 'bg-[#fafafa] text-[#171717]' : 'bg-[#1c1c1c] text-white'}`}>
       {/* Top Studio Bar: Dataset selector, sub-view switcher, and doors into Edit / Audit / Map */}
       <div className={`shrink-0 border-b px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 ${surfaceClass}`}>
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <label htmlFor="eda-dataset-select" className={`text-xs font-medium whitespace-nowrap ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+            <label htmlFor="eda-dataset-select" className={`text-xs font-medium whitespace-nowrap ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
               {lang === 'fr' ? 'Jeu de données' : 'Dataset'}
             </label>
-            <select
+            <UiSelect
               id="eda-dataset-select"
+              compact
+              className="w-[220px] sm:w-[250px]"
               value={dataset.id}
-              onChange={(e) => onSelectDataset(e.target.value)}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-mono max-w-[240px] focus:outline-none focus:border-amber-500 ${
-                isLight ? 'bg-white border-[#C4D3C3] text-stone-900' : 'bg-[#0C1312] border-stone-700 text-stone-100'
-              }`}
-            >
-              {datasets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} ({d.featureCount.toLocaleString()})
-                </option>
-              ))}
-            </select>
+              onChange={onSelectDataset}
+              ariaLabel={lang === 'fr' ? 'Sélectionner un jeu de données' : 'Select dataset'}
+              options={datasets.map((d) => ({
+                value: d.id,
+                label: d.name,
+                sublabel: `${d.featureCount.toLocaleString()} rows · ${d.detectedCRS?.code || 'Unknown CRS'}`,
+              }))}
+            />
           </div>
 
           <div className={`hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums ${isLight ? 'text-stone-500' : 'text-stone-400'}`}>
@@ -466,7 +466,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
           </div>
 
           {/* Segmented View Tabs */}
-          <div className={`inline-flex items-center p-0.5 rounded-lg border ${isLight ? 'bg-[#EDF3EB] border-[#D4DFD3]' : 'bg-[#0C1312] border-stone-800'}`}>
+          <div className={`inline-flex items-center p-0.5 rounded-lg border ${isLight ? 'bg-[#f4f4f4] border-[#dfdfdf]' : 'bg-[#1c1c1c] border-stone-800'}`}>
             {([
               { id: 'charts' as StudioView, label: lang === 'fr' ? 'Studio Graphique' : 'Chart Studio' },
               { id: 'profile' as StudioView, label: lang === 'fr' ? 'Profil & Stats' : 'Data Profiling' },
@@ -480,7 +480,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                   view === tab.id
                     ? isLight
                       ? 'bg-white text-stone-900 shadow-xs'
-                      : 'bg-[#19272A] text-stone-100'
+                      : 'bg-[#2a2a2a] text-stone-100'
                     : isLight
                       ? 'text-stone-600 hover:text-stone-900'
                       : 'text-stone-400 hover:text-stone-200'
@@ -499,7 +499,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             onClick={() => onOpenGdbEditor(dataset.id)}
             className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
               isLight
-                ? 'bg-white border-[#C4D3C3] text-stone-800 hover:bg-[#EDF3EB]'
+                ? 'bg-white border-[#c7c7c7] text-stone-800 hover:bg-[#f4f4f4]'
                 : 'bg-white/[0.04] border-white/[0.1] text-stone-200 hover:bg-white/[0.08]'
             }`}
           >
@@ -512,7 +512,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             onClick={() => onOpenDataCleaning(dataset.id)}
             className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
               isLight
-                ? 'bg-white border-[#C4D3C3] text-stone-800 hover:bg-[#EDF3EB]'
+                ? 'bg-white border-[#c7c7c7] text-stone-800 hover:bg-[#f4f4f4]'
                 : 'bg-white/[0.04] border-white/[0.1] text-stone-200 hover:bg-white/[0.08]'
             }`}
           >
@@ -526,7 +526,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
               onClick={() => onOpenMap(dataset.id)}
               className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
                 isLight
-                  ? 'bg-white border-[#C4D3C3] text-stone-800 hover:bg-[#EDF3EB]'
+                  ? 'bg-white border-[#c7c7c7] text-stone-800 hover:bg-[#f4f4f4]'
                   : 'bg-white/[0.04] border-white/[0.1] text-stone-200 hover:bg-white/[0.08]'
               }`}
             >
@@ -576,7 +576,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                   type="button"
                   onClick={handleExportPng}
                   disabled={isExporting}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${surfaceClass} ${isLight ? 'hover:bg-[#EDF3EB]' : 'hover:bg-stone-800'}`}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${surfaceClass} ${isLight ? 'hover:bg-[#f4f4f4]' : 'hover:bg-stone-800'}`}
                 >
                   <FileImage className="w-3.5 h-3.5" />
                   <span>PNG</span>
@@ -585,7 +585,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                 <button
                   type="button"
                   onClick={handleExportSvg}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${surfaceClass} ${isLight ? 'hover:bg-[#EDF3EB]' : 'hover:bg-stone-800'}`}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${surfaceClass} ${isLight ? 'hover:bg-[#f4f4f4]' : 'hover:bg-stone-800'}`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>SVG</span>
@@ -594,7 +594,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${surfaceClass} ${isLight ? 'hover:bg-[#EDF3EB]' : 'hover:bg-stone-800'}`}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${surfaceClass} ${isLight ? 'hover:bg-[#f4f4f4]' : 'hover:bg-stone-800'}`}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>CSV</span>
@@ -614,7 +614,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             </div>
 
             {/* Quick Summary Row directly below chart */}
-            <div className={`grid grid-cols-2 sm:grid-cols-4 gap-4 py-3 border-t border-b ${isLight ? 'border-[#D4DFD3]' : 'border-stone-800'}`}>
+            <div className={`grid grid-cols-2 sm:grid-cols-4 gap-4 py-3 border-t border-b ${isLight ? 'border-[#dfdfdf]' : 'border-stone-800'}`}>
               <div>
                 <div className={`text-[11px] ${isLight ? 'text-stone-500' : 'text-stone-400'}`}>
                   {lang === 'fr' ? 'Total affiché' : 'Plotted sum'}
@@ -695,7 +695,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                 }}
                 title={lang === 'fr' ? 'Réinitialiser' : 'Reset chart'}
                 className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md transition-colors ${
-                  isLight ? 'text-stone-500 hover:bg-[#EDF3EB]' : 'text-stone-400 hover:bg-stone-800'
+                  isLight ? 'text-stone-500 hover:bg-[#f4f4f4]' : 'text-stone-400 hover:bg-stone-800'
                 }`}
               >
                 <RotateCcw className="w-3 h-3" />
@@ -720,8 +720,8 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                         active
                           ? 'bg-amber-500 text-stone-950 border-amber-600 font-semibold'
                           : isLight
-                            ? 'bg-white border-[#D4DFD3] text-stone-700 hover:bg-[#EDF3EB]'
-                            : 'bg-[#0C1312] border-stone-800 text-stone-300 hover:bg-stone-800'
+                            ? 'bg-white border-[#dfdfdf] text-stone-700 hover:bg-[#f4f4f4]'
+                            : 'bg-[#1c1c1c] border-stone-800 text-stone-300 hover:bg-stone-800'
                       }`}
                     >
                       <Icon className={`w-3.5 h-3.5 ${id === 'horizontal_bar' ? 'rotate-90' : ''}`} />
@@ -733,102 +733,110 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             </div>
 
             {/* Data Mapping */}
-            <div className={`pt-4 border-t space-y-3 ${isLight ? 'border-[#E2EBE1]' : 'border-stone-800'}`}>
+            <div className={`pt-4 border-t space-y-3 ${isLight ? 'border-[#ededed]' : 'border-stone-800'}`}>
               <div className={`text-[11px] font-semibold ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
                 {lang === 'fr' ? 'Données & agrégation' : 'Data mapping'}
               </div>
 
               <div>
-                <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                   {isSingleNumericChart
                     ? (lang === 'fr' ? 'Colonne numérique' : 'Numeric column')
                     : isScatterChart
                       ? (lang === 'fr' ? 'Axe X (numérique)' : 'X axis (numeric)')
                       : (lang === 'fr' ? 'Catégorie / Axe X' : 'Group by / X axis')}
                 </label>
-                <select
+                <UiSelect
+                  compact
                   value={config.xField}
-                  onChange={(e) => updateConfig('xField', e.target.value)}
-                  className={inputClass}
-                >
-                  {(isSingleNumericChart || isScatterChart ? (numericFields.length > 0 ? numericFields : allFields) : allFields).map((f) => (
-                    <option key={f} value={f}>{f}</option>
-                  ))}
-                </select>
+                  onChange={(val) => updateConfig('xField', val)}
+                  ariaLabel="X axis column"
+                  options={(isSingleNumericChart || isScatterChart ? (numericFields.length > 0 ? numericFields : allFields) : allFields).map((f) => ({
+                    value: f,
+                    label: f,
+                  }))}
+                />
               </div>
 
               {showAggControls && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                    <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                       {lang === 'fr' ? 'Calcul' : 'Aggregation'}
                     </label>
-                    <select
+                    <UiSelect
+                      compact
                       value={config.aggregation}
-                      onChange={(e) => updateConfig('aggregation', e.target.value as ChartAggregation)}
-                      className={inputClass}
-                    >
-                      <option value="count">Count</option>
-                      <option value="sum">Sum</option>
-                      <option value="avg">Average</option>
-                      <option value="min">Min</option>
-                      <option value="max">Max</option>
-                    </select>
+                      onChange={(val) => updateConfig('aggregation', val as ChartAggregation)}
+                      ariaLabel="Aggregation"
+                      options={[
+                        { value: 'count', label: 'Count' },
+                        { value: 'sum', label: 'Sum' },
+                        { value: 'avg', label: 'Average' },
+                        { value: 'min', label: 'Min' },
+                        { value: 'max', label: 'Max' },
+                      ]}
+                    />
                   </div>
 
                   <div>
-                    <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                    <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                       {lang === 'fr' ? 'Tri' : 'Sort'}
                     </label>
-                    <select
+                    <UiSelect
+                      compact
                       value={config.sortBy}
-                      onChange={(e) => updateConfig('sortBy', e.target.value as ChartSortOrder)}
-                      className={inputClass}
-                    >
-                      <option value="desc">{lang === 'fr' ? 'Décroissant' : 'Highest first'}</option>
-                      <option value="asc">{lang === 'fr' ? 'Croissant' : 'Lowest first'}</option>
-                      <option value="label_asc">{lang === 'fr' ? 'A → Z' : 'Label A–Z'}</option>
-                      <option value="none">{lang === 'fr' ? 'Ordre brut' : 'Source order'}</option>
-                    </select>
+                      onChange={(val) => updateConfig('sortBy', val as ChartSortOrder)}
+                      ariaLabel="Sort order"
+                      options={[
+                        { value: 'desc', label: lang === 'fr' ? 'Décroissant' : 'Highest first' },
+                        { value: 'asc', label: lang === 'fr' ? 'Croissant' : 'Lowest first' },
+                        { value: 'label_asc', label: lang === 'fr' ? 'A → Z' : 'Label A–Z' },
+                        { value: 'none', label: lang === 'fr' ? 'Ordre brut' : 'Source order' },
+                      ]}
+                    />
                   </div>
                 </div>
               )}
 
               {(isScatterChart || (showAggControls && config.aggregation !== 'count')) && (
                 <div>
-                  <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                  <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                     {isScatterChart
                       ? (lang === 'fr' ? 'Axe Y (numérique)' : 'Y axis (numeric)')
                       : (lang === 'fr' ? 'Colonne de valeur' : 'Value column')}
                   </label>
-                  <select
+                  <UiSelect
+                    compact
                     value={config.yField}
-                    onChange={(e) => updateConfig('yField', e.target.value)}
-                    className={inputClass}
-                  >
-                    {(numericFields.length > 0 ? numericFields : allFields).map((f) => (
-                      <option key={f} value={f}>{f}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => updateConfig('yField', val)}
+                    ariaLabel="Y axis column"
+                    options={(numericFields.length > 0 ? numericFields : allFields).map((f) => ({
+                      value: f,
+                      label: f,
+                    }))}
+                  />
                 </div>
               )}
 
               {showAggControls && (
                 <div>
-                  <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                  <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                     {lang === 'fr' ? 'Limiter aux premiers groupes' : 'Category limit'}
                   </label>
-                  <select
+                  <UiSelect
+                    compact
                     value={String(config.topN)}
-                    onChange={(e) => updateConfig('topN', e.target.value === 'all' ? 'all' : Number(e.target.value))}
-                    className={inputClass}
-                  >
-                    <option value="8">Top 8</option>
-                    <option value="12">Top 12</option>
-                    <option value="20">Top 20</option>
-                    <option value="50">Top 50</option>
-                    <option value="all">{lang === 'fr' ? 'Tout afficher' : 'Show all'}</option>
-                  </select>
+                    onChange={(val) => updateConfig('topN', val === 'all' ? 'all' : Number(val))}
+                    ariaLabel="Category limit"
+                    options={[
+                      { value: '8', label: 'Top 8' },
+                      { value: '12', label: 'Top 12' },
+                      { value: '20', label: 'Top 20' },
+                      { value: '50', label: 'Top 50' },
+                      { value: 'all', label: lang === 'fr' ? 'Tout afficher' : 'Show all' },
+                    ]}
+                  />
                 </div>
               )}
 
@@ -869,7 +877,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             </div>
 
             {/* Titles & Axis Labels */}
-            <div className={`pt-4 border-t space-y-2.5 ${isLight ? 'border-[#E2EBE1]' : 'border-stone-800'}`}>
+            <div className={`pt-4 border-t space-y-2.5 ${isLight ? 'border-[#ededed]' : 'border-stone-800'}`}>
               <div className={`text-[11px] font-semibold ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
                 {lang === 'fr' ? 'Titres & étiquettes' : 'Labels & text'}
               </div>
@@ -906,37 +914,87 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
             </div>
 
             {/* Palette & Display Options */}
-            <div className={`pt-4 border-t space-y-3 ${isLight ? 'border-[#E2EBE1]' : 'border-stone-800'}`}>
-              <div className={`text-[11px] font-semibold ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
-                {lang === 'fr' ? 'Palette de couleurs' : 'Color palette'}
+            <div className={`pt-4 border-t space-y-3 ${isLight ? 'border-[#ededed]' : 'border-[#2e2e2e]'}`}>
+              <div className="flex items-center justify-between">
+                <span className={`text-[11px] font-semibold ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
+                  {lang === 'fr' ? `Palette de couleurs (${CHART_PALETTES.length})` : `Color palette (${CHART_PALETTES.length})`}
+                </span>
+                {config.customColor && (
+                  <button
+                    type="button"
+                    onClick={() => updateConfig('customColor', undefined)}
+                    className="text-[11px] font-medium text-[#24b47e] hover:underline"
+                  >
+                    {lang === 'fr' ? 'Réinit.' : 'Clear custom'}
+                  </button>
+                )}
               </div>
-              <div className="space-y-1.5">
+
+              <UiSelect
+                compact
+                value={config.paletteId}
+                onChange={(val) => updateConfig('paletteId', val as ChartConfig['paletteId'])}
+                ariaLabel={lang === 'fr' ? 'Palette de couleurs' : 'Color palette'}
+                options={CHART_PALETTES.map((pal) => ({
+                  value: pal.id,
+                  label: pal.label,
+                  swatches: pal.colors.slice(0, 5),
+                }))}
+              />
+
+              {/* Quick Swatch Strip of all 16 palettes */}
+              <div className="grid grid-cols-2 gap-1.5 max-h-[212px] overflow-y-auto pe-0.5">
                 {CHART_PALETTES.map((pal) => {
-                  const selected = config.paletteId === pal.id;
+                  const selected = config.paletteId === pal.id && !config.customColor;
                   return (
                     <button
                       key={pal.id}
                       type="button"
-                      onClick={() => updateConfig('paletteId', pal.id)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
+                      onClick={() => {
+                        setConfig((prev) => ({ ...prev, paletteId: pal.id, customColor: undefined }));
+                      }}
+                      title={pal.label}
+                      className={`flex flex-col gap-1 px-2 py-1.5 rounded-[6px] border text-left transition-colors ${
                         selected
                           ? isLight
-                            ? 'border-amber-500 bg-amber-50 text-stone-900 font-semibold'
-                            : 'border-amber-500/70 bg-amber-500/10 text-stone-100 font-semibold'
+                            ? 'border-[#3ecf8e] bg-[#eefbf5] text-[#171717]'
+                            : 'border-[#3ecf8e] bg-[#3ecf8e]/12 text-white'
                           : isLight
-                            ? 'border-[#D4DFD3] text-stone-700 hover:bg-[#F4F8F2]'
-                            : 'border-stone-800 text-stone-300 hover:bg-stone-800/60'
+                            ? 'border-[#dfdfdf] text-[#171717] hover:bg-[#fafafa]'
+                            : 'border-[#2e2e2e] text-[#d4d4d4] hover:bg-[#2a2a2a]'
                       }`}
                     >
-                      <span>{pal.label}</span>
-                      <span className="flex items-center gap-0.5">
-                        {pal.colors.slice(0, 5).map((c) => (
-                          <span key={c} className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: c }} />
+                      <span className="text-[10.5px] font-medium truncate w-full">{pal.label}</span>
+                      <span className="flex items-center gap-0.5 w-full">
+                        {pal.colors.slice(0, 6).map((c) => (
+                          <span key={c} className="h-2 flex-1 rounded-[1.5px]" style={{ backgroundColor: c }} />
                         ))}
                       </span>
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Custom Accent Color Picker */}
+              <div className={`flex items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 ${
+                isLight ? 'border-[#dfdfdf] bg-[#fafafa]' : 'border-[#2e2e2e] bg-[#1c1c1c]'
+              }`}>
+                <label htmlFor="eda-custom-accent" className={`text-[11px] font-medium ${isLight ? 'text-[#525252]' : 'text-[#b2b2b2]'}`}>
+                  {lang === 'fr' ? 'Couleur personnalisée' : 'Custom accent color'}
+                </label>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10.5px] text-[#707070]">
+                    {config.customColor ? config.customColor.toUpperCase() : (lang === 'fr' ? 'Auto' : 'Auto')}
+                  </span>
+                  <input
+                    id="eda-custom-accent"
+                    type="color"
+                    value={config.customColor || CHART_PALETTES.find((p) => p.id === config.paletteId)?.colors[0] || '#3ecf8e'}
+                    onChange={(e) => updateConfig('customColor', e.target.value)}
+                    className="w-6 h-6 rounded-[4px] border border-[#dfdfdf] bg-transparent cursor-pointer p-0"
+                    title={lang === 'fr' ? 'Choisir une couleur unique' : 'Override single-series color'}
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs pt-1">
@@ -945,7 +1003,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                     type="checkbox"
                     checked={config.showGrid}
                     onChange={(e) => updateConfig('showGrid', e.target.checked)}
-                    className="rounded accent-amber-500"
+                    className="rounded accent-[#3ecf8e]"
                   />
                   <span>{lang === 'fr' ? 'Grille' : 'Gridlines'}</span>
                 </label>
@@ -954,7 +1012,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                     type="checkbox"
                     checked={config.showLegend}
                     onChange={(e) => updateConfig('showLegend', e.target.checked)}
-                    className="rounded accent-amber-500"
+                    className="rounded accent-[#3ecf8e]"
                   />
                   <span>{lang === 'fr' ? 'Légende' : 'Legend'}</span>
                 </label>
@@ -963,7 +1021,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                     type="checkbox"
                     checked={config.showDataLabels}
                     onChange={(e) => updateConfig('showDataLabels', e.target.checked)}
-                    className="rounded accent-amber-500"
+                    className="rounded accent-[#3ecf8e]"
                   />
                   <span>{lang === 'fr' ? 'Valeurs' : 'Data labels'}</span>
                 </label>
@@ -973,7 +1031,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                       type="checkbox"
                       checked={config.showTrendline}
                       onChange={(e) => updateConfig('showTrendline', e.target.checked)}
-                      className="rounded accent-amber-500"
+                      className="rounded accent-[#3ecf8e]"
                     />
                     <span>{lang === 'fr' ? 'Tendance' : 'Trendline'}</span>
                   </label>
@@ -981,19 +1039,21 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
               </div>
 
               <div>
-                <label className={`block text-[11px] mb-1 ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>
+                <label className={`block text-[11px] mb-1 ${isLight ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>
                   {lang === 'fr' ? 'Arrière-plan (aperçu & export PNG)' : 'Chart & export background'}
                 </label>
-                <select
+                <UiSelect
+                  compact
                   value={exportBg}
-                  onChange={(e) => setExportBg(e.target.value as ChartExportBg)}
-                  className={inputClass}
-                >
-                  <option value="white">{lang === 'fr' ? 'Blanc (rapport / impression)' : 'White (report / print)'}</option>
-                  <option value="dark">{lang === 'fr' ? 'Sombre (présentation)' : 'Dark (presentation)'}</option>
-                  <option value="theme">{lang === 'fr' ? 'Suivre le thème de l\'app' : 'Match app theme'}</option>
-                  <option value="transparent">{lang === 'fr' ? 'Transparent' : 'Transparent'}</option>
-                </select>
+                  onChange={(val) => setExportBg(val as ChartExportBg)}
+                  ariaLabel="Chart export background"
+                  options={[
+                    { value: 'white', label: lang === 'fr' ? 'Blanc (rapport / impression)' : 'White (report / print)' },
+                    { value: 'dark', label: lang === 'fr' ? 'Sombre (présentation)' : 'Dark (presentation)' },
+                    { value: 'theme', label: lang === 'fr' ? 'Suivre le thème de l\'app' : 'Match app theme' },
+                    { value: 'transparent', label: lang === 'fr' ? 'Transparent' : 'Transparent' },
+                  ]}
+                />
               </div>
             </div>
           </aside>
@@ -1004,7 +1064,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
       {view === 'profile' && (
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-6">
           {/* KPI Strip */}
-          <div className={`grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 pb-5 border-b ${isLight ? 'border-[#D4DFD3]' : 'border-stone-800'}`}>
+          <div className={`grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 pb-5 border-b ${isLight ? 'border-[#dfdfdf]' : 'border-stone-800'}`}>
             {[
               { label: lang === 'fr' ? 'Enregistrements' : 'Records', value: profile.rowCount.toLocaleString() },
               { label: lang === 'fr' ? 'Colonnes' : 'Columns', value: profile.columnCount.toLocaleString() },
@@ -1034,7 +1094,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                 />
               </div>
 
-              <div className={`inline-flex items-center p-0.5 rounded-lg border ${isLight ? 'bg-white border-[#D4DFD3]' : 'bg-[#0C1312] border-stone-800'}`}>
+              <div className={`inline-flex items-center p-0.5 rounded-lg border ${isLight ? 'bg-white border-[#dfdfdf]' : 'bg-[#1c1c1c] border-stone-800'}`}>
                 {([
                   { id: 'all', label: lang === 'fr' ? 'Toutes' : 'All' },
                   { id: 'issues', label: lang === 'fr' ? 'À vérifier' : 'Needs attention' },
@@ -1048,8 +1108,8 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                     className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                       profileFilter === opt.id
                         ? isLight
-                          ? 'bg-[#EDF3EB] text-stone-900 font-semibold'
-                          : 'bg-[#19272A] text-stone-100'
+                          ? 'bg-[#f4f4f4] text-stone-900 font-semibold'
+                          : 'bg-[#2a2a2a] text-stone-100'
                         : isLight
                           ? 'text-stone-600 hover:text-stone-900'
                           : 'text-stone-400 hover:text-stone-200'
@@ -1070,7 +1130,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
           <div className={`rounded-xl border overflow-x-auto ${surfaceClass}`}>
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className={`border-b ${subtleBg} ${isLight ? 'border-[#D4DFD3] text-stone-600' : 'border-stone-800 text-stone-400'}`}>
+                <tr className={`border-b ${subtleBg} ${isLight ? 'border-[#dfdfdf] text-stone-600' : 'border-stone-800 text-stone-400'}`}>
                   <th className="py-2.5 px-4 font-semibold">{lang === 'fr' ? 'Colonne' : 'Column'}</th>
                   <th className="py-2.5 px-3 font-semibold">{lang === 'fr' ? 'Type' : 'Type'}</th>
                   <th className="py-2.5 px-3 font-semibold">{lang === 'fr' ? 'Vides' : 'Nulls'}</th>
@@ -1080,7 +1140,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                   <th className="py-2.5 px-4 font-semibold text-right">{lang === 'fr' ? 'Actions' : 'Next step'}</th>
                 </tr>
               </thead>
-              <tbody className={`divide-y ${isLight ? 'divide-[#E6EFE5]' : 'divide-stone-800/70'}`}>
+              <tbody className={`divide-y ${isLight ? 'divide-[#ededed]' : 'divide-stone-800/70'}`}>
                 {filteredColumns.map((col) => {
                   const topVal = col.topValues[0];
                   const flags: string[] = [];
@@ -1091,13 +1151,13 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                   return (
                     <tr
                       key={col.name}
-                      className={`transition-colors ${isLight ? 'hover:bg-[#F7FAF5]' : 'hover:bg-[#14201E]'}`}
+                      className={`transition-colors ${isLight ? 'hover:bg-[#fafafa]' : 'hover:bg-[#262626]'}`}
                     >
                       <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">{col.name}</td>
                       <td className={`py-3 px-3 font-mono ${isLight ? 'text-stone-600' : 'text-stone-400'}`}>{col.inferredType}</td>
                       <td className="py-3 px-3 min-w-[120px]">
                         <div className="flex items-center gap-2 font-mono tabular-nums">
-                          <div className={`w-14 h-1.5 rounded-full overflow-hidden ${isLight ? 'bg-[#E2EBE1]' : 'bg-stone-800'}`}>
+                          <div className={`w-14 h-1.5 rounded-full overflow-hidden ${isLight ? 'bg-[#ededed]' : 'bg-stone-800'}`}>
                             <div
                               className={`h-full ${col.nullPct > 20 ? 'bg-rose-500' : col.nullPct > 0 ? 'bg-amber-500' : 'bg-emerald-500'}`}
                               style={{ width: `${Math.max(2, 100 - col.nullPct)}%` }}
@@ -1184,7 +1244,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
               <div className={`rounded-xl border overflow-x-auto ${surfaceClass}`}>
                 <table className="w-full border-collapse text-xs font-mono tabular-nums">
                   <thead>
-                    <tr className={`border-b ${subtleBg} ${isLight ? 'border-[#D4DFD3]' : 'border-stone-800'}`}>
+                    <tr className={`border-b ${subtleBg} ${isLight ? 'border-[#dfdfdf]' : 'border-stone-800'}`}>
                       <th className="py-2 px-3 text-left font-semibold">{lang === 'fr' ? 'Champ' : 'Field'}</th>
                       {correlationMatrix.fields.map((f) => (
                         <th key={f} className="py-2 px-2 text-center font-semibold truncate max-w-[110px]" title={f}>
@@ -1195,7 +1255,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                   </thead>
                   <tbody>
                     {correlationMatrix.fields.map((rowField, r) => (
-                      <tr key={rowField} className={`border-b last:border-b-0 ${isLight ? 'border-[#E6EFE5]' : 'border-stone-800/70'}`}>
+                      <tr key={rowField} className={`border-b last:border-b-0 ${isLight ? 'border-[#ededed]' : 'border-stone-800/70'}`}>
                         <td className="py-2 px-3 font-semibold whitespace-nowrap">{rowField}</td>
                         {correlationMatrix.fields.map((colField, c) => {
                           const val = correlationMatrix.matrix[r][c];
@@ -1204,8 +1264,8 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                           const bg = isDiag
                             ? 'transparent'
                             : val >= 0
-                              ? `rgba(233, 106, 23, ${(strength * 0.45).toFixed(2)})`
-                              : `rgba(43, 122, 120, ${(strength * 0.45).toFixed(2)})`;
+                              ? `rgba(62, 207, 142, ${(strength * 0.45).toFixed(2)})`
+                              : `rgba(100, 79, 193, ${(strength * 0.35).toFixed(2)})`;
                           return (
                             <td key={colField} className="p-0.5 text-center">
                               <button
@@ -1291,7 +1351,7 @@ export const ExploratoryStudio: React.FC<ExploratoryStudioProps> = ({
                         compact
                       />
                     </div>
-                    <div className={`mt-auto px-4 py-2.5 border-t flex items-center justify-between gap-2 text-xs ${isLight ? 'border-[#E2EBE1]' : 'border-stone-800'}`}>
+                    <div className={`mt-auto px-4 py-2.5 border-t flex items-center justify-between gap-2 text-xs ${isLight ? 'border-[#ededed]' : 'border-stone-800'}`}>
                       <span className={`truncate ${isLight ? 'text-stone-500' : 'text-stone-400'}`}>
                         {item.config.chartType} · {item.config.xField}
                       </span>

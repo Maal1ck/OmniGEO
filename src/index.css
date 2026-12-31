@@ -1,80 +1,101 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ── OmniGeo palette ─────────────────────────────────────────────────────────
-   "Ink & Contour": deep hydrographic ink neutrals (stone-*) + signal-orange
-   contour accent (amber/orange/yellow-*). Re-tints every utility in the app. */
+/* ── OmniGeo Design System (Supabaze-inspired monochrome + emerald) ──────────
+   Pure white canvas (#ffffff) and near-black ink (#171717) with #3ecf8e
+   emerald reserved as the single signature accent. Display uses Inter at
+   weight 500 with tight negative tracking; code/data uses system monospace. */
 @theme {
-  --font-sans: 'Sora', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: 'Syne', 'Sora', sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
-  --color-stone-850: #19272A;
-  --color-stone-50: #FAFAF9;  /* was #FAFAF9 */
-  --color-stone-100: #F5F5F4;  /* was #F5F5F4 */
-  --color-stone-200: #E3EAE1;  /* was #E7E5E4 */
-  --color-stone-300: #CDDACD;  /* was #D6D3D1 */
-  --color-stone-400: #94B2A1;  /* was #A8A29E */
-  --color-stone-500: #62827C;  /* was #78716C */
-  --color-stone-600: #475E59;  /* was #57534E */
-  --color-stone-700: #324E48;  /* was #44403C */
-  --color-stone-800: #1E2F2C;  /* was #292524 */
-  --color-stone-900: #141F1D;  /* was #1C1917 */
-  --color-stone-950: #080D0C;  /* was #0C0A09 */
-  --color-amber-50: #FEF6EC;  /* was #FFFBEB */
-  --color-amber-100: #FBE6CA;  /* was #FEF3C7 */
-  --color-amber-200: #F7CA90;  /* was #FDE68A */
-  --color-amber-300: #F3AA56;  /* was #FCD34D */
-  --color-amber-400: #F08D2F;  /* was #FBBF24 */
-  --color-amber-500: #E96A17;  /* was #F59E0B */
-  --color-amber-600: #CE5311;  /* was #D97706 */
-  --color-amber-700: #AB4012;  /* was #B45309 */
-  --color-amber-800: #8B3315;  /* was #92400E */
-  --color-amber-900: #732B14;  /* was #78350F */
-  --color-amber-950: #421406;  /* was #451A03 */
-  --color-orange-50: #FEF4EE;  /* was #FFF7ED */
-  --color-orange-100: #FDE5D7;  /* was #FFEDD5 */
-  --color-orange-200: #FAC9AE;  /* was #FED7AA */
-  --color-orange-300: #F6A57B;  /* was #FDBA74 */
-  --color-orange-400: #F17B46;  /* was #FB923C */
-  --color-orange-500: #EE5B21;  /* was #F97316 */
-  --color-orange-600: #DF4517;  /* was #EA580C */
-  --color-orange-700: #B93515;  /* was #C2410C */
-  --color-orange-800: #932D19;  /* was #9A3412 */
-  --color-orange-900: #772817;  /* was #7C2D12 */
-  --color-orange-950: #40120A;  /* was #431407 */
-  --color-yellow-50: #FDF6E9;  /* was #FEFCE8 */
-  --color-yellow-100: #FBEAC6;  /* was #FEF9C3 */
-  --color-yellow-200: #F8D390;  /* was #FEF08A */
-  --color-yellow-300: #F4B450;  /* was #FDE047 */
-  --color-yellow-400: #EF9520;  /* was #FACC15 */
-  --color-yellow-500: #DF7E13;  /* was #EAB308 */
-  --color-yellow-600: #C05D0E;  /* was #CA8A04 */
-  --color-yellow-700: #99430F;  /* was #A16207 */
-  --color-yellow-800: #7F3914;  /* was #854D0E */
-  --color-yellow-900: #6C3217;  /* was #713F12 */
-  --color-yellow-950: #3F1909;  /* was #422006 */
+  --font-sans: 'Inter', 'Helvetica Neue', Helvetica, Arial, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Inter', 'Helvetica Neue', Helvetica, Arial, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+
+  /* Calibrated neutral monochrome grey ladder */
+  --color-stone-50: #fafafa;
+  --color-stone-100: #f4f4f4;
+  --color-stone-200: #ededed;
+  --color-stone-300: #dfdfdf;
+  --color-stone-400: #9a9a9a;
+  --color-stone-500: #707070;
+  --color-stone-600: #525252;
+  --color-stone-700: #363636;
+  --color-stone-800: #292929;
+  --color-stone-850: #242424;
+  --color-stone-900: #202020;
+  --color-stone-950: #171717;
+
+  /* Signature emerald primary remapped across legacy accent scales */
+  --color-amber-50: #eefbf5;
+  --color-amber-100: #d5f5e6;
+  --color-amber-200: #aaecd0;
+  --color-amber-300: #6ee7b7;
+  --color-amber-400: #4ade80;
+  --color-amber-500: #3ecf8e;
+  --color-amber-600: #24b47e;
+  --color-amber-700: #188b61;
+  --color-amber-800: #146c4d;
+  --color-amber-900: #11543d;
+  --color-amber-950: #0a291f;
+
+  --color-orange-50: #eefbf5;
+  --color-orange-100: #d5f5e6;
+  --color-orange-200: #aaecd0;
+  --color-orange-300: #6ee7b7;
+  --color-orange-400: #4ade80;
+  --color-orange-500: #3ecf8e;
+  --color-orange-600: #24b47e;
+  --color-orange-700: #188b61;
+  --color-orange-800: #146c4d;
+  --color-orange-900: #11543d;
+  --color-orange-950: #0a291f;
+
+  --color-yellow-50: #eefbf5;
+  --color-yellow-100: #d5f5e6;
+  --color-yellow-200: #aaecd0;
+  --color-yellow-300: #6ee7b7;
+  --color-yellow-400: #4ade80;
+  --color-yellow-500: #3ecf8e;
+  --color-yellow-600: #24b47e;
+  --color-yellow-700: #188b61;
+  --color-yellow-800: #146c4d;
+  --color-yellow-900: #11543d;
+  --color-yellow-950: #0a291f;
+
+  /* Brand & semantic tokens */
+  --color-emerald-primary: #3ecf8e;
+  --color-emerald-deep: #24b47e;
+  --color-emerald-soft: #4ade80;
+  --color-canvas: #ffffff;
+  --color-canvas-soft: #fafafa;
+  --color-canvas-night: #1c1c1c;
+  --color-canvas-night-soft: #202020;
+  --color-hairline: #dfdfdf;
+  --color-hairline-strong: #c7c7c7;
+  --color-hairline-cool: #ededed;
 }
 
 @layer base {
   * {
-    border-color: rgba(50, 77, 72, 0.35);
+    border-color: #2e2e2e;
   }
   body {
-    background-color: #0D1413;
-    color: #EAEEE8;
-    font-family: 'Sora', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    letter-spacing: 0.005em;
+    background-color: #1c1c1c;
+    color: #ffffff;
+    font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    letter-spacing: 0;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
   }
   [data-theme="light"] body,
+  html.light body,
   body.light {
-    letter-spacing: -0.005em;
+    background-color: #ffffff;
+    color: #171717;
   }
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Syne', 'Sora', sans-serif;
-    letter-spacing: -0.03em;
-    font-weight: 700;
+    font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    letter-spacing: -0.02em;
+    font-weight: 500;
     text-wrap: balance;
   }
   table td, table th {
@@ -83,33 +104,62 @@
 }
 
 html {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
-html[data-theme="light"] {
-  color-scheme: light;
+html[data-theme="dark"],
+html.dark {
+  color-scheme: dark;
 }
 
 select {
   color-scheme: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239a9a9a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 13px 13px;
+  padding-right: 30px !important;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+[dir="rtl"] select {
+  background-position: left 9px center;
+  padding-right: 10px !important;
+  padding-left: 30px !important;
+}
+
+[data-theme="light"] select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23707070' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+select:hover:not(:disabled) {
+  border-color: #c7c7c7 !important;
+}
+
+[data-theme="dark"] select:hover:not(:disabled) {
+  border-color: #4d4d4d !important;
 }
 
 [data-theme="dark"] select option,
 [data-theme="dark"] select optgroup {
-  background-color: #101917;
-  color: #EAEEE8;
+  background-color: #202020;
+  color: #ffffff;
 }
 
-/* Arabic Typography and RTL Enhancements */
+/* Arabic Typography and RTL Support */
 [dir="rtl"], [lang="ar"] {
-  font-family: 'IBM Plex Sans Arabic', 'Sora', system-ui, -apple-system, sans-serif;
+  font-family: 'IBM Plex Sans Arabic', 'Inter', system-ui, -apple-system, sans-serif;
   letter-spacing: 0;
 }
 
 [dir="rtl"] h1, [dir="rtl"] h2, [dir="rtl"] h3, [dir="rtl"] h4, [dir="rtl"] h5, [dir="rtl"] h6,
 [dir="rtl"] .font-display,
 [dir="rtl"] .font-serif-accent {
-  font-family: 'IBM Plex Sans Arabic', 'Syne', sans-serif;
+  font-family: 'IBM Plex Sans Arabic', 'Inter', sans-serif;
   letter-spacing: 0;
 }
 
@@ -122,134 +172,119 @@ select {
 
 /* Typography Utility Classes */
 .font-display {
-  font-family: 'Syne', 'Sora', sans-serif;
-  letter-spacing: -0.03em;
+  font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-weight: 500;
+  letter-spacing: -0.025em;
 }
 
 .font-sans {
-  font-family: 'Sora', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
 
-/* Tabular figures & Monospace font */
 .font-mono {
-  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  font-family: ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1, "zero" 1;
 }
 
-/* Custom warm scrollbars for high-density GIS data tables */
+/* Minimal monochrome scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0E1514;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(90, 120, 114, 0.4);
+  background: #3d3d3d;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(206, 83, 17, 0.65);
+  background: #5a5a5a;
 }
 
-/* Leaflet Dark mode overrides with warm cartographic tint & strict stacking isolation */
+/* Leaflet Dark mode container */
 .leaflet-container {
-  background-color: #0E1514 !important;
+  background-color: #1c1c1c !important;
   font-family: inherit;
   isolation: isolate;
   z-index: 1 !important;
 }
 
 .dark-tiles {
-  filter: brightness(0.72) invert(1) contrast(1.9) hue-rotate(15deg) saturate(0.4);
+  filter: brightness(0.75) invert(1) contrast(1.6) saturate(0.2);
 }
 
 .dark-satellite {
-  filter: brightness(0.9) contrast(1.08) saturate(1.05);
+  filter: brightness(0.92) contrast(1.06) saturate(1.02);
 }
 
-/* Warm Artisanal Studio Glass Surfaces with warm hairline borders */
+/* Flat hairline surfaces (no loud blurs or gradients) */
 .glass-panel {
-  background: linear-gradient(180deg, rgba(21, 34, 31, 0.88) 0%, rgba(13, 21, 19, 0.96) 100%);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(135, 108, 95, 0.22);
+  background: #1c1c1c;
+  border: 1px solid #2f2f2f;
 }
 
 .glass-card {
-  background: linear-gradient(180deg, rgba(25, 40, 37, 0.75) 0%, rgba(16, 25, 23, 0.9) 100%);
-  border: 1px solid rgba(135, 108, 95, 0.2);
+  background: #202020;
+  border: 1px solid #2f2f2f;
 }
 
-/* Warm Glow Accents */
-.glow-amber {
-  box-shadow: 0 0 24px -2px rgba(233, 106, 23, 0.28);
-}
-
-.glow-terracotta {
-  box-shadow: 0 0 24px -2px rgba(218, 118, 101, 0.28);
-}
-
-.glow-gold {
-  box-shadow: 0 0 22px -2px rgba(240, 141, 47, 0.32);
-}
-
+/* Subtle elevation only (no neon glow halos) */
+.glow-amber,
+.glow-terracotta,
+.glow-gold,
 .glow-emerald {
-  box-shadow: 0 0 20px -3px rgba(16, 185, 129, 0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
-/* Cartographic grid texture */
 .carto-grid {
   background-size: 28px 28px;
-  background-image: 
-    linear-gradient(to right, rgba(206, 83, 17, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(206, 83, 17, 0.05) 1px, transparent 1px);
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
 }
 
 /* ==========================================================================
-   ORIGINAL PREMIUM LIGHT THEME SYSTEM
-   Architectural Warm Alabaster & Parchment Aesthetic
-   Canvas: #F3F8F1 | Cards: #FFFFFF | Inset Wells: #ECF3E9 | Border: #D4DFD3
-   Primary Text: #141F1D (Espresso) | Secondary: #324E48 | Muted: #62827C
-   Accents: #AB4012 / #8B3315 (Rich Cognac Amber)
+   LIGHT THEME (DEFAULT) — Pure White Canvas + Near-Black Ink + Emerald CTA
    ========================================================================== */
 
 [data-theme="light"],
 html.light,
 body.light {
-  background-color: #F3F8F1 !important;
-  color: #141F1D !important;
+  background-color: #ffffff !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] * {
-  border-color: #D4DFD3;
+  border-color: #dfdfdf;
 }
 
-/* Light Theme Scrollbars */
 [data-theme="light"] ::-webkit-scrollbar-track {
-  background: #ECF3E9 !important;
+  background: #fafafa !important;
 }
 
 [data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: #B2C8B6 !important;
+  background: #d4d4d4 !important;
   border-radius: 4px;
 }
 
 [data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: #CE5311 !important;
+  background: #9a9a9a !important;
 }
 
 /* Outer Canvas Backgrounds */
 [data-theme="light"] [class*="bg-[#0D1413]"],
 [data-theme="light"] [class*="bg-[#0E1514]"],
-[data-theme="light"] [class*="bg-[#0C1312]"] {
-  background-color: #F3F8F1 !important;
+[data-theme="light"] [class*="bg-[#0C1312]"],
+[data-theme="light"] [class*="bg-[#1C1C1C]"],
+[data-theme="light"] [class*="bg-[#1c1c1c]"] {
+  background-color: #fafafa !important;
 }
 
-/* Elevated Cards & Primary Content Surfaces */
+/* Primary Content Surfaces & Cards */
 [data-theme="light"] [class*="bg-[#101917]"],
 [data-theme="light"] [class*="bg-[#0E1715]"],
 [data-theme="light"] [class*="bg-[#121B19]"],
@@ -258,30 +293,31 @@ body.light {
 [data-theme="light"] [class*="bg-[#131E1C]"],
 [data-theme="light"] [class*="bg-[#141F1D]"],
 [data-theme="light"] [class*="bg-[#15211F]"],
+[data-theme="light"] [class*="bg-[#202020]"],
 [data-theme="light"] [class*="bg-stone-900"] {
-  background-color: #FFFFFF !important;
+  background-color: #ffffff !important;
 }
 
-/* Inset Wells, Tables thead, Code snippets & Secondary Surfaces */
+/* Inset Wells, Table Headers & Secondary Chrome */
 [data-theme="light"] [class*="bg-[#0B1210]"],
 [data-theme="light"] [class*="bg-[#0C1211]"],
 [data-theme="light"] [class*="bg-[#0E1614]"],
 [data-theme="light"] [class*="bg-[#0C1412]"],
 [data-theme="light"] [class*="bg-stone-850"],
 [data-theme="light"] [class*="bg-stone-800"] {
-  background-color: #ECF3E9 !important;
+  background-color: #fafafa !important;
 }
 
-/* Soft Action Buttons, Inset Bars, Badges & Interactive Controls */
+/* Soft Interactive Action Controls */
 [data-theme="light"] [class*="bg-[#182523]"],
 [data-theme="light"] [class*="bg-[#182623]"],
 [data-theme="light"] [class*="bg-[#1B2A27]"],
 [data-theme="light"] [class*="bg-[#1B2B28]"],
 [data-theme="light"] [class*="bg-[#1F302D]"],
 [data-theme="light"] [class*="bg-[#1B2926]"] {
-  background-color: #E2E9E0 !important;
-  color: #141F1D !important;
-  border-color: #C2D2C2 !important;
+  background-color: #f4f4f4 !important;
+  color: #171717 !important;
+  border-color: #dfdfdf !important;
 }
 
 /* Interactive Hover States */
@@ -294,8 +330,8 @@ body.light {
 [data-theme="light"] [class*="hover:bg-[#141F1D]"]:hover,
 [data-theme="light"] [class*="hover:bg-stone-800"]:hover,
 [data-theme="light"] [class*="hover:bg-stone-850"]:hover {
-  background-color: #D6E0D4 !important;
-  color: #141F1D !important;
+  background-color: #ededed !important;
+  color: #171717 !important;
 }
 
 /* Borders & Dividers */
@@ -305,14 +341,10 @@ body.light {
 [data-theme="light"] [class*="border-white/"],
 [data-theme="light"] [class*="divide-stone-850"],
 [data-theme="light"] [class*="divide-stone-800"] {
-  border-color: #D4DFD3 !important;
+  border-color: #dfdfdf !important;
 }
 
-/* ==========================================================================
-   Text Hierarchy (Soft, Natural, WCAG AAA Readable Contrast)
-   ========================================================================== */
-
-/* Primary Headings and Dominant Text */
+/* Text Hierarchy (Monochrome Ink Ladder) */
 [data-theme="light"] h1,
 [data-theme="light"] h2,
 [data-theme="light"] h3,
@@ -323,438 +355,386 @@ body.light {
 [data-theme="light"] [class*="text-[#EAEEE8]"],
 [data-theme="light"] [class*="text-stone-100"],
 [data-theme="light"] [class*="text-stone-200"] {
-  color: #141F1D !important;
+  color: #171717 !important;
 }
 
-/* Secondary Informational Text */
 [data-theme="light"] [class*="text-stone-300"],
 [data-theme="light"] [class*="text-stone-400"] {
-  color: #324E48 !important;
+  color: #525252 !important;
 }
 
-/* Tertiary / Muted Text & Column Subtitles */
 [data-theme="light"] [class*="text-stone-500"],
 [data-theme="light"] [class*="text-stone-600"] {
-  color: #62827C !important;
+  color: #707070 !important;
 }
 
-/* High-Contrast Amber / Bronze / Cognac */
+/* Accessible Accent Text on White */
 [data-theme="light"] [class*="text-amber-200"],
 [data-theme="light"] [class*="text-amber-300"],
 [data-theme="light"] [class*="text-amber-400"],
+[data-theme="light"] [class*="text-amber-500"],
+[data-theme="light"] [class*="text-orange-300"],
+[data-theme="light"] [class*="text-orange-400"],
 [data-theme="light"] [class*="text-yellow-200"],
 [data-theme="light"] [class*="text-yellow-300"],
-[data-theme="light"] [class*="text-yellow-400"] {
-  color: #8B3315 !important;
-  font-weight: 600;
-}
-
-/* High-Contrast Orange */
-[data-theme="light"] [class*="text-orange-300"],
-[data-theme="light"] [class*="text-orange-400"] {
-  color: #932D19 !important;
-  font-weight: 600;
-}
-
-/* High-Contrast Emerald */
+[data-theme="light"] [class*="text-yellow-400"],
 [data-theme="light"] [class*="text-emerald-200"],
 [data-theme="light"] [class*="text-emerald-300"],
 [data-theme="light"] [class*="text-emerald-400"] {
-  color: #166534 !important;
-  font-weight: 600;
+  color: #146c4d !important;
 }
 
-/* High-Contrast Rose */
 [data-theme="light"] [class*="text-rose-200"],
 [data-theme="light"] [class*="text-rose-300"],
 [data-theme="light"] [class*="text-rose-400"],
 [data-theme="light"] [class*="text-red-300"],
 [data-theme="light"] [class*="text-red-400"] {
-  color: #991B1B !important;
-  font-weight: 600;
+  color: #b91c1c !important;
 }
 
-/* High-Contrast Sky */
 [data-theme="light"] [class*="text-sky-300"],
 [data-theme="light"] [class*="text-sky-400"],
 [data-theme="light"] [class*="text-cyan-300"],
 [data-theme="light"] [class*="text-cyan-400"] {
-  color: #075985 !important;
-  font-weight: 600;
+  color: #054cff !important;
 }
 
-/* Preserve dark text on amber gradient CTA buttons */
-[data-theme="light"] button[class*="from-amber"],
+/* CRITICAL: Near-black (#171717) ink on signature emerald primary CTA buttons */
+button[class*="bg-amber-500"],
+button[class*="bg-amber-400"],
+button[class*="bg-amber-600"],
+button[class*="from-amber"],
+button[class*="bg-[#3ecf8e]"] {
+  color: #171717 !important;
+  border-radius: 6px;
+}
+
+button[class*="bg-amber-500"] *,
+button[class*="bg-amber-400"] *,
+button[class*="bg-amber-600"] *,
+button[class*="from-amber"] *,
+button[class*="bg-[#3ecf8e]"] * {
+  color: #171717 !important;
+}
+
+[data-theme="light"] button[class*="bg-amber-500"],
 [data-theme="light"] button[class*="bg-amber-600"],
-[data-theme="light"] button[class*="from-amber"] *,
-[data-theme="light"] button[class*="bg-amber-600"] * {
-  color: #141F1D !important;
+[data-theme="light"] button[class*="from-amber"] {
+  background-color: #3ecf8e !important;
+  border-color: #24b47e !important;
+  color: #171717 !important;
 }
 
-/* ==========================================================================
-   Badges, Tags, and Status Indicators
-   ========================================================================== */
+[data-theme="light"] button[class*="bg-amber-500"]:hover,
+[data-theme="light"] button[class*="bg-amber-600"]:hover,
+[data-theme="light"] button[class*="from-amber"]:hover {
+  background-color: #24b47e !important;
+}
 
-/* Amber Badges (Warm Golden Cream with Rich Cognac Bronze Text) */
+/* Light-mode Badges & Tags */
 [data-theme="light"] [class*="bg-amber-950"],
-[data-theme="light"] span[class*="bg-amber-950"] {
-  background-color: #FBE6CA !important;
-  color: #8B3315 !important;
-  border-color: #F3AA56 !important;
-}
-
-/* Emerald Badges (Soft Sage Mint with Deep Forest Text) */
+[data-theme="light"] span[class*="bg-amber-950"],
+[data-theme="light"] [class*="bg-orange-950"],
+[data-theme="light"] span[class*="bg-orange-950"],
 [data-theme="light"] [class*="bg-emerald-950"],
 [data-theme="light"] span[class*="bg-emerald-950"] {
-  background-color: #DCFCE7 !important;
-  color: #166534 !important;
-  border-color: #86EFAC !important;
+  background-color: #eefbf5 !important;
+  color: #146c4d !important;
+  border-color: #aaecd0 !important;
 }
 
-/* Orange Badges (Warm Apricot with Deep Rust Text) */
-[data-theme="light"] [class*="bg-orange-950"],
-[data-theme="light"] span[class*="bg-orange-950"] {
-  background-color: #FDE5D7 !important;
-  color: #932D19 !important;
-  border-color: #F6A57B !important;
-}
-
-/* Rose Badges (Soft Rose with Deep Garnet Text) */
 [data-theme="light"] [class*="bg-rose-950"],
 [data-theme="light"] span[class*="bg-rose-950"] {
-  background-color: #FEE2E2 !important;
-  color: #991B1B !important;
-  border-color: #FCA5A5 !important;
+  background-color: #fef2f2 !important;
+  color: #b91c1c !important;
+  border-color: #fecaca !important;
 }
 
-/* Neutral Badges */
 [data-theme="light"] span[class*="bg-stone-900"],
 [data-theme="light"] span[class*="bg-stone-850"],
 [data-theme="light"] span[class*="bg-stone-800"] {
-  background-color: #E2E9E0 !important;
-  color: #324E48 !important;
-  border-color: #C2D2C2 !important;
+  background-color: #fafafa !important;
+  color: #525252 !important;
+  border-color: #dfdfdf !important;
 }
 
-/* ==========================================================================
-   ALL DROPDOWNS, MENUS & POPOVERS (Pristine, Premium, High Legibility)
-   ========================================================================== */
-
+/* Dropdowns, Menus & Popovers */
 [data-theme="light"] [role="menu"],
 [data-theme="light"] div[class*="z-50"][class*="rounded-2xl"],
 [data-theme="light"] div[class*="z-50"][class*="rounded-xl"],
 [data-theme="light"] div[class*="z-40"][class*="rounded-xl"],
 [data-theme="light"] div[class*="absolute"][class*="shadow-2xl"],
 [data-theme="light"] div[class*="absolute"][class*="shadow-xl"] {
-  background-color: #FFFFFF !important;
-  border: 1px solid #D4DFD3 !important;
-  color: #141F1D !important;
-  box-shadow: 0 12px 32px -4px rgba(27, 43, 40, 0.12), 0 4px 12px -2px rgba(27, 43, 40, 0.06) !important;
+  background-color: #ffffff !important;
+  border: 1px solid #dfdfdf !important;
+  color: #171717 !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08) !important;
 }
 
-/* Inner Dropdown Items & Buttons */
 [data-theme="light"] [role="menu"] button,
 [data-theme="light"] div[class*="z-50"] button,
 [data-theme="light"] div[class*="z-40"] button {
-  color: #141F1D !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] [role="menu"] button:hover,
 [data-theme="light"] div[class*="z-50"] button:hover,
 [data-theme="light"] div[class*="z-40"] button:hover {
-  background-color: #EBF3E8 !important;
-  color: #141F1D !important;
+  background-color: #fafafa !important;
+  color: #171717 !important;
 }
 
-/* Dropdown Dividers */
 [data-theme="light"] [role="menu"] [class*="border-b"],
 [data-theme="light"] [role="menu"] [class*="border-t"],
 [data-theme="light"] div[class*="z-50"] [class*="border-b"],
 [data-theme="light"] div[class*="z-50"] [class*="border-t"],
 [data-theme="light"] div[class*="z-40"] [class*="border-b"],
 [data-theme="light"] div[class*="z-40"] [class*="border-t"] {
-  border-color: #E1E8DF !important;
+  border-color: #ededed !important;
 }
 
-/* Dropdown Sub-labels and descriptions */
 [data-theme="light"] [role="menu"] [class*="text-stone-400"],
 [data-theme="light"] div[class*="z-50"] [class*="text-stone-400"],
 [data-theme="light"] div[class*="z-40"] [class*="text-stone-400"],
 [data-theme="light"] [role="menu"] [class*="text-stone-500"],
 [data-theme="light"] div[class*="z-50"] [class*="text-stone-500"],
 [data-theme="light"] div[class*="z-40"] [class*="text-stone-500"] {
-  color: #475E59 !important;
+  color: #707070 !important;
 }
 
-/* ==========================================================================
-   Form Controls (Inputs, Native Selects, Option Elements, Checkboxes)
-   ========================================================================== */
-
+/* Form Controls (6px radius, 1px hairline) */
 [data-theme="light"] input[type="text"],
 [data-theme="light"] input[type="search"],
 [data-theme="light"] input[type="number"],
 [data-theme="light"] select,
 [data-theme="light"] textarea {
-  background-color: #FFFFFF !important;
-  color: #141F1D !important;
-  border: 1px solid #C2D2C2 !important;
-  box-shadow: 0 1px 2px rgba(27, 43, 40, 0.04) !important;
+  background-color: #ffffff !important;
+  color: #171717 !important;
+  border: 1px solid #dfdfdf !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
 }
 
 [data-theme="light"] input:focus,
 [data-theme="light"] select:focus,
 [data-theme="light"] textarea:focus {
-  border-color: #CE5311 !important;
+  border-color: #3ecf8e !important;
   outline: none !important;
-  box-shadow: 0 0 0 2px rgba(206, 83, 17, 0.15) !important;
+  box-shadow: 0 0 0 2px rgba(62, 207, 142, 0.2) !important;
 }
 
-/* CRITICAL: Native select options styling across all operating systems */
 [data-theme="light"] select option {
-  background-color: #FFFFFF !important;
-  color: #141F1D !important;
+  background-color: #ffffff !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] input[type="checkbox"] {
-  background-color: #FFFFFF !important;
-  border: 1.5px solid #8DAC9D !important;
+  background-color: #ffffff !important;
+  border: 1.5px solid #c7c7c7 !important;
 }
 
 [data-theme="light"] input[type="checkbox"]:checked {
-  background-color: #CE5311 !important;
-  border-color: #CE5311 !important;
+  background-color: #3ecf8e !important;
+  border-color: #24b47e !important;
 }
 
 [data-theme="light"] input::placeholder,
 [data-theme="light"] textarea::placeholder {
-  color: #6F928B !important;
+  color: #9a9a9a !important;
 }
 
-/* ==========================================================================
-   Tables
-   ========================================================================== */
-
+/* Tables */
 [data-theme="light"] thead {
-  background-color: #ECF3E9 !important;
-  border-color: #D4DFD3 !important;
+  background-color: #fafafa !important;
+  border-color: #ededed !important;
 }
 
 [data-theme="light"] thead th {
-  color: #324E48 !important;
-  font-weight: 700 !important;
+  color: #707070 !important;
+  font-weight: 500 !important;
 }
 
 [data-theme="light"] tbody tr {
-  background-color: #FFFFFF !important;
-  border-color: #E1E8DF !important;
+  background-color: #ffffff !important;
+  border-color: #ededed !important;
 }
 
 [data-theme="light"] tbody tr:hover {
-  background-color: #F5F9F3 !important;
+  background-color: #fafafa !important;
 }
 
 [data-theme="light"] tbody tr[class*="bg-amber-950"] {
-  background-color: #FDF5EF !important;
-  border-left-color: #CE5311 !important;
+  background-color: #eefbf5 !important;
 }
 
 [data-theme="light"] tbody td {
-  color: #141F1D !important;
+  color: #171717 !important;
 }
 
-/* ==========================================================================
-   Special Component Hero, Cards & Overlays in Light Mode
-   ========================================================================== */
-
-/* Hero Banner & Feature Spotlight: Warm Architectural Parchment Gradient */
+/* Hero Banner & Feature Cards in Light Mode (Pure white, no warm gradients) */
 [data-theme="light"] div[class*="from-[#121D1B]"],
 [data-theme="light"] section[class*="from-[#121D1B]"] {
-  background: linear-gradient(135deg, #FFFCF9 0%, #FDF4EE 40%, #FDEBDE 100%) !important;
-  border-color: #F3AA56 !important;
-  box-shadow: 0 10px 30px -5px rgba(206, 83, 17, 0.08), 0 4px 12px -2px rgba(27, 43, 40, 0.04) !important;
+  background: #fafafa !important;
+  border-color: #dfdfdf !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
 }
 
 [data-theme="light"] div[class*="from-[#121D1B]"] h1,
 [data-theme="light"] section[class*="from-[#121D1B]"] h1,
 [data-theme="light"] div[class*="from-[#121D1B]"] h2,
 [data-theme="light"] section[class*="from-[#121D1B]"] h2 {
-  color: #141F1D !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] div[class*="from-[#121D1B]"] span[class*="bg-gradient-to-r"],
 [data-theme="light"] section[class*="from-[#121D1B]"] span[class*="bg-gradient-to-r"] {
-  background: linear-gradient(135deg, #AB4012 0%, #CE5311 60%, #8B3315 100%) !important;
-  -webkit-background-clip: text !important;
-  -webkit-text-fill-color: transparent !important;
-  color: transparent !important;
+  background: none !important;
+  -webkit-text-fill-color: #171717 !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] div[class*="from-[#121D1B]"] p,
 [data-theme="light"] section[class*="from-[#121D1B]"] p {
-  color: #324E48 !important;
+  color: #707070 !important;
 }
 
-/* Action Cards in Craft Studio */
 [data-theme="light"] div[class*="rounded-2xl"][class*="p-5"][class*="bg-[#101917]"],
 [data-theme="light"] div[class*="rounded-2xl"][class*="p-5"][class*="bg-stone-900"] {
-  background-color: #FFFFFF !important;
-  border-color: #D4DFD3 !important;
-  box-shadow: 0 2px 8px rgba(27, 43, 40, 0.04) !important;
+  background-color: #ffffff !important;
+  border-color: #dfdfdf !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04) !important;
 }
 
 [data-theme="light"] div[class*="rounded-2xl"][class*="p-5"][class*="bg-[#101917]"]:hover {
-  border-color: #CE5311 !important;
-  box-shadow: 0 10px 24px -4px rgba(206, 83, 17, 0.12) !important;
+  border-color: #c7c7c7 !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06) !important;
 }
 
-/* CLI command snippet boxes in light mode */
-[data-theme="light"] div[class*="p-2"][class*="rounded-lg"][class*="bg-[#0B1210]"] {
-  background-color: #ECF3E9 !important;
-  border-color: #D4DFD3 !important;
-  color: #324E48 !important;
+/* Code blocks stay dark #1c1c1c even on white light canvas per DESIGN.md! */
+[data-theme="light"] pre[class*="bg-[#0"],
+[data-theme="light"] code.og-code-block {
+  background-color: #1c1c1c !important;
+  color: #ffffff !important;
+  border-color: #2f2f2f !important;
 }
 
-/* Bottom cheatsheet container in Craft Studio */
-[data-theme="light"] div[class*="rounded-2xl"][class*="p-5"][class*="bg-[#0E1614]"] {
-  background-color: #F5F9F3 !important;
-  border-color: #D4DFD3 !important;
-}
-
-[data-theme="light"] div[class*="p-2.5"][class*="rounded-xl"][class*="bg-[#121B19]"] {
-  background-color: #FFFFFF !important;
-  border-color: #D4DFD3 !important;
-  box-shadow: 0 1px 3px rgba(27, 43, 40, 0.04) !important;
-}
-
-/* Dropzone in Batch Workspace */
+/* Dropzone */
 [data-theme="light"] div[class*="border-2 border-dashed"] {
-  background-color: #FFFFFF !important;
-  border-color: #C2D2C2 !important;
+  background-color: #fafafa !important;
+  border-color: #c7c7c7 !important;
 }
 
 [data-theme="light"] div[class*="border-2 border-dashed"]:hover {
-  background-color: #FDFAF7 !important;
-  border-color: #CE5311 !important;
+  background-color: #eefbf5 !important;
+  border-color: #3ecf8e !important;
 }
 
-/* Floating Toast Notifications */
-[data-theme="light"] div[class*="fixed bottom-6 right-6"][class*="bg-[#131E1C]"] {
-  background-color: #FFFFFF !important;
-  border-color: #E96A17 !important;
-  color: #8B3315 !important;
-  box-shadow: 0 12px 32px -4px rgba(27, 43, 40, 0.15) !important;
-}
-
-/* Modals & Dialog Windows in Light Mode */
+/* Modals & Dialogs */
 [data-theme="light"] .fixed.inset-0 {
-  background-color: rgba(20, 31, 29, 0.5) !important;
-  backdrop-filter: blur(8px) !important;
+  background-color: rgba(23, 23, 23, 0.42) !important;
+  backdrop-filter: blur(4px) !important;
 }
 
 [data-theme="light"] .fixed.inset-0 > div[class*="rounded-2xl"],
 [data-theme="light"] .fixed.inset-0 > div[class*="rounded-3xl"] {
-  background-color: #FFFFFF !important;
-  border-color: #D4DFD3 !important;
-  box-shadow: 0 25px 60px -15px rgba(20, 31, 29, 0.25) !important;
-  color: #141F1D !important;
+  background-color: #ffffff !important;
+  border-color: #dfdfdf !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.12) !important;
+  color: #171717 !important;
 }
 
 [data-theme="light"] .fixed.inset-0 div[class*="bg-[#0B1210]"],
 [data-theme="light"] .fixed.inset-0 div[class*="bg-[#0D1413]"] {
-  background-color: #F3F8F1 !important;
-  border-color: #D4DFD3 !important;
-  color: #141F1D !important;
+  background-color: #fafafa !important;
+  border-color: #ededed !important;
+  color: #171717 !important;
 }
 
-/* Leaflet Container in Light Mode */
 [data-theme="light"] .leaflet-container {
-  background-color: #EDF4EA !important;
+  background-color: #fafafa !important;
 }
 
-/* Cartographic Grid in Light Mode */
 [data-theme="light"] .carto-grid {
-  background-image: 
-    linear-gradient(to right, rgba(206, 83, 17, 0.08) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(206, 83, 17, 0.08) 1px, transparent 1px);
+  background-image:
+    linear-gradient(to right, rgba(23, 23, 23, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(23, 23, 23, 0.04) 1px, transparent 1px);
 }
 
-/* Glass Panels in Light Mode */
 [data-theme="light"] .glass-panel {
-  background: rgba(255, 255, 255, 0.95) !important;
-  border: 1px solid #D4DFD3 !important;
-  box-shadow: 0 4px 16px rgba(27, 43, 40, 0.05) !important;
+  background: #ffffff !important;
+  border: 1px solid #dfdfdf !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
 }
 
 [data-theme="light"] .glass-card {
-  background: #FFFFFF !important;
-  border: 1px solid #D4DFD3 !important;
-  box-shadow: 0 2px 8px rgba(27, 43, 40, 0.04) !important;
+  background: #ffffff !important;
+  border: 1px solid #dfdfdf !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04) !important;
 }
 
 /* ==========================================================================
-   OMNIGEO DESIGN TOKENS  —  "Ink & Contour"
-   One source of truth for the new shell (rail, status bar, hero, plates).
-   Legacy components keep their utility classes; they are re-tinted through
-   the @theme scales above and the light-theme overrides below.
+   OMNIGEO DESIGN TOKENS  —  Monochrome + Emerald (#3ecf8e)
    ========================================================================== */
 :root {
-  --og-bg:        #0D1413;
-  --og-surface:   #101917;
-  --og-surface-2: #15211F;
-  --og-surface-3: #1B2A27;
-  --og-line:        rgba(160, 205, 190, 0.10);
-  --og-line-strong: rgba(160, 205, 190, 0.20);
-  --og-fg:   #EAEEE8;
-  --og-fg-2: #A5BBAF;
-  --og-fg-3: #6F8C83;
-  --og-accent:      #F08D2F;
-  --og-accent-hot:  #E96A17;
-  --og-accent-soft: rgba(240, 141, 47, 0.12);
-  --og-ok:   #3DD6A5;
-  --og-warn: #F3AA56;
-  --og-bad:  #FB7185;
-  --og-contour: rgba(160, 205, 190, 0.16);
-  --og-shadow: 0 1px 0 rgba(255,255,255,0.03) inset, 0 12px 30px -16px rgba(0,0,0,0.7);
+  --og-bg: #1c1c1c;
+  --og-surface: #202020;
+  --og-surface-2: #282828;
+  --og-surface-3: #303030;
+  --og-line: #2e2e2e;
+  --og-line-strong: #404040;
+  --og-fg: #ffffff;
+  --og-fg-2: #d4d4d4;
+  --og-fg-3: #9a9a9a;
+  --og-accent: #3ecf8e;
+  --og-accent-hot: #24b47e;
+  --og-accent-soft: rgba(62, 207, 142, 0.14);
+  --og-on-accent: #171717;
+  --og-ok: #3ecf8e;
+  --og-warn: #ffdb13;
+  --og-bad: #ff2201;
+  --og-contour: rgba(255, 255, 255, 0.06);
+  --og-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
-[data-theme="light"] {
-  --og-bg:        #F1F5EE;
-  --og-surface:   #FAFCF8;
-  --og-surface-2: #E9EEE7;
-  --og-surface-3: #DDE5DB;
-  --og-line:        rgba(20, 45, 40, 0.10);
-  --og-line-strong: rgba(20, 45, 40, 0.20);
-  --og-fg:   #14201D;
-  --og-fg-2: #324E48;
-  --og-fg-3: #62827C;
-  --og-accent:      #B83B05;
-  --og-accent-hot:  #CE5311;
-  --og-accent-soft: rgba(206, 83, 17, 0.10);
-  --og-ok:   #0F7B5C;
-  --og-warn: #B45309;
-  --og-bad:  #BE123C;
-  --og-contour: rgba(20, 60, 52, 0.13);
-  --og-shadow: 0 1px 2px rgba(20,45,40,0.05), 0 12px 28px -18px rgba(20,45,40,0.25);
+[data-theme="light"],
+html.light {
+  --og-bg: #ffffff;
+  --og-surface: #fafafa;
+  --og-surface-2: #f4f4f4;
+  --og-surface-3: #ededed;
+  --og-line: #ededed;
+  --og-line-strong: #c7c7c7;
+  --og-fg: #171717;
+  --og-fg-2: #525252;
+  --og-fg-3: #707070;
+  --og-accent: #3ecf8e;
+  --og-accent-hot: #24b47e;
+  --og-accent-soft: rgba(62, 207, 142, 0.14);
+  --og-on-accent: #171717;
+  --og-ok: #24b47e;
+  --og-warn: #b45309;
+  --og-bad: #ff2201;
+  --og-contour: rgba(23, 23, 23, 0.06);
+  --og-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
-/* Sculptural display accent: used once per screen, on one hero word */
 .font-serif-accent {
-  font-family: 'Syne', 'Sora', sans-serif;
+  font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
   font-style: normal;
-  font-weight: 800;
-  letter-spacing: -0.035em;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  color: var(--og-fg);
   text-decoration-line: underline;
   text-decoration-thickness: 2px;
-  text-underline-offset: 7px;
-  text-decoration-color: color-mix(in srgb, var(--og-accent) 50%, transparent);
+  text-underline-offset: 6px;
+  text-decoration-color: var(--og-accent);
 }
 
-/* Mono micro-label: "01 · IMPORT", "EPSG:4326" */
 .og-eyebrow {
-  font-family: 'IBM Plex Mono', ui-monospace, monospace;
-  font-size: 10.5px;
+  font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   color: var(--og-fg-3);
@@ -762,98 +742,108 @@ body.light {
 [dir="rtl"] .og-eyebrow { letter-spacing: 0; }
 
 .og-kbd {
-  font-family: 'IBM Plex Mono', ui-monospace, monospace;
-  font-size: 10.5px;
+  font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
   line-height: 1;
   padding: 3px 5px;
-  border-radius: 5px;
+  border-radius: 4px;
   color: var(--og-fg-2);
   background: var(--og-surface-2);
   border: 1px solid var(--og-line-strong);
-  border-bottom-width: 2px;
 }
 
-/* Keyboard focus that is always visible, never on mouse click */
 :focus-visible {
   outline: 2px solid var(--og-accent);
   outline-offset: 2px;
   border-radius: 6px;
 }
-::selection { background: color-mix(in srgb, var(--og-accent) 32%, transparent); color: inherit; }
+::selection {
+  background: rgba(62, 207, 142, 0.28);
+  color: inherit;
+}
 
 /* Side rail ------------------------------------------------------------- */
 .og-rail-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
   text-align: start;
   color: var(--og-fg-2);
-  transition: background-color .15s ease, color .15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
-.og-rail-item:hover { background: var(--og-surface-2); color: var(--og-fg); }
+.og-rail-item:hover {
+  background: var(--og-surface-2);
+  color: var(--og-fg);
+}
 .og-rail-item[aria-current="page"] {
   background: var(--og-surface-2);
   color: var(--og-fg);
-  box-shadow: inset 0 0 0 1px var(--og-line);
+  box-shadow: inset 0 0 0 1px var(--og-line-strong);
 }
-.og-rail-item[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: -13px;
-  top: 9px; bottom: 9px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--og-accent);
-}
-[dir="rtl"] .og-rail-item[aria-current="page"]::before { border-radius: 3px 0 0 3px; }
 
 .og-node {
-  display: grid; place-items: center;
-  width: 26px; height: 26px; flex: none;
-  border-radius: 999px;
-  font: 600 10.5px/1 'IBM Plex Mono', ui-monospace, monospace;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+  font: 500 10.5px/1 ui-monospace, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--og-fg-3);
   background: var(--og-bg);
   border: 1px solid var(--og-line-strong);
-  transition: all .2s ease;
+  transition: all 0.15s ease;
 }
-.og-rail-item[aria-current="page"] .og-node { color: var(--og-bg); background: var(--og-accent); border-color: var(--og-accent); }
-.og-node[data-done="true"] { color: var(--og-ok); border-color: color-mix(in srgb, var(--og-ok) 55%, transparent); }
-.og-node[data-live="true"] { animation: og-pulse 1.6s ease-in-out infinite; }
-@keyframes og-pulse { 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--og-accent) 45%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
+.og-rail-item[aria-current="page"] .og-node {
+  color: var(--og-on-accent);
+  background: var(--og-accent);
+  border-color: var(--og-accent);
+}
+.og-node[data-done="true"] {
+  color: var(--og-ok);
+  border-color: var(--og-ok);
+}
+.og-node[data-live="true"] {
+  border-color: var(--og-accent);
+  color: var(--og-accent);
+}
 
-/* Plates: craft cards as survey sheets rather than generic boxes ----------- */
+/* Clean hairline plates */
 .og-plate {
   position: relative;
-  display: flex; flex-direction: column;
-  min-height: 218px;
-  padding: 18px 18px 14px;
-  border-radius: 14px;
-  background: var(--og-surface);
-  border: 1px solid var(--og-line);
-  box-shadow: var(--og-shadow);
+  display: flex;
+  flex-direction: column;
+  min-height: 210px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--og-bg);
+  border: 1px solid var(--og-line-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   overflow: hidden;
-  isolation: isolate;
-  transition: border-color .2s ease, transform .2s ease, background-color .2s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.og-plate::before {   /* contour wash that only appears on hover */
-  content: ""; position: absolute; inset: 0; z-index: -1; opacity: 0;
-  background:
-    radial-gradient(120% 90% at 100% 0%, var(--og-accent-soft), transparent 60%),
-    repeating-radial-gradient(circle at 100% 0%, transparent 0 14px, var(--og-contour) 14px 15px);
-  transition: opacity .25s ease;
+.og-plate:hover {
+  border-color: var(--og-accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
 }
-.og-plate:hover { border-color: var(--og-line-strong); transform: translateY(-2px); }
-.og-plate:hover::before { opacity: 1; }
-.og-plate .og-plate-go { transition: gap .2s ease, color .2s ease; }
-.og-plate:hover .og-plate-go { gap: 10px; color: var(--og-accent); }
+.og-plate .og-plate-go {
+  transition: gap 0.15s ease, color 0.15s ease;
+}
+.og-plate:hover .og-plate-go {
+  gap: 8px;
+  color: var(--og-ok);
+}
 
 /* Calm, respectful motion */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

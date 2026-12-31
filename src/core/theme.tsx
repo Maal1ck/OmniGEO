@@ -14,25 +14,27 @@ interface ThemeContextType {
 }
 
 const ThemeContext = createContext<ThemeContextType>({
-  theme: 'dark',
+  theme: 'light',
   toggleTheme: () => {},
   setTheme: () => {},
 });
 
+const THEME_STORAGE_KEY = 'omnigeo_theme_v2';
+
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
-      const saved = localStorage.getItem('omnigeo_theme') as Theme;
+      const saved = localStorage.getItem(THEME_STORAGE_KEY) as Theme;
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {
       // ignore
     }
-    return 'dark'; // Default to dark theme as requested
+    return 'light';
   });
 
   useEffect(() => {
     try {
-      localStorage.setItem('omnigeo_theme', theme);
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
       // ignore
     }
@@ -45,6 +47,10 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else {
       root.classList.add('dark');
       root.classList.remove('light');
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#1c1c1c');
     }
   }, [theme]);
 

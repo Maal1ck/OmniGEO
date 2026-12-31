@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Layers,
   BarChart3,
+  LayoutDashboard,
   Map as MapIcon,
   Activity,
   FileCode2,
@@ -72,8 +73,9 @@ export const SideRail: React.FC<SideRailProps> = ({ activeTab, setActiveTab, met
   }> = [
     { id: 'workspace', n: '01', label: t.header.workspaceTab, sub: importMeta, Icon: Layers, done: meta.datasetCount > 0, live: false },
     { id: 'explore', n: '02', label: t.header.exploreTab, sub: meta.selectedName ?? s.noSelection, Icon: BarChart3, done: false, live: false },
-    { id: 'map', n: '03', label: t.header.mapTab, sub: meta.selectedName ?? s.noSelection, Icon: MapIcon, done: false, live: false },
-    { id: 'monitor', n: '04', label: t.header.monitorTab, sub: runMeta, Icon: Activity, done: meta.completed > 0 && meta.running === 0, live: meta.running > 0 },
+    { id: 'dashboard', n: '03', label: t.header.dashboardTab, sub: meta.selectedName ?? s.noSelection, Icon: LayoutDashboard, done: false, live: false },
+    { id: 'map', n: '04', label: t.header.mapTab, sub: meta.selectedName ?? s.noSelection, Icon: MapIcon, done: false, live: false },
+    { id: 'monitor', n: '05', label: t.header.monitorTab, sub: runMeta, Icon: Activity, done: meta.completed > 0 && meta.running === 0, live: meta.running > 0 },
   ];
 
   const toolkit: Array<{ id: NavTab; label: string; Icon: React.ElementType }> = [
@@ -100,8 +102,8 @@ export const SideRail: React.FC<SideRailProps> = ({ activeTab, setActiveTab, met
         <Logo size={34} />
         {!collapsed && (
           <span className="leading-none min-w-0">
-            <span className="block font-display text-[18px] font-extrabold tracking-[-0.03em] text-[var(--og-fg)]">OmniGeo</span>
-            <span className="block mt-1 og-eyebrow !text-[9px] !tracking-[0.1em] truncate">{t.header.brandSubtitle}</span>
+            <span className="block font-display text-[17px] font-medium tracking-[-0.03em] text-[var(--og-fg)]">OmniGeo</span>
+            <span className="block mt-1 font-mono text-[10px] text-[var(--og-fg-3)] truncate">{t.header.brandSubtitle}</span>
           </span>
         )}
       </button>

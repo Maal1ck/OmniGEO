@@ -17,7 +17,24 @@ export type ChartType =
 
 export type ChartAggregation = 'count' | 'sum' | 'avg' | 'min' | 'max';
 export type ChartSortOrder = 'desc' | 'asc' | 'label_asc' | 'none';
-export type ChartPaletteId = 'contour' | 'forest' | 'atlas' | 'signal' | 'mono';
+export type ChartPaletteId =
+  | 'contour'
+  | 'forest'
+  | 'atlas'
+  | 'signal'
+  | 'mono'
+  | 'ocean'
+  | 'terracotta'
+  | 'sunset'
+  | 'nord'
+  | 'botanical'
+  | 'solar'
+  | 'berry'
+  | 'civic'
+  | 'okabe_ito'
+  | 'diverging'
+  | 'pastel';
+
 export type ChartExportBg = 'theme' | 'white' | 'dark' | 'transparent';
 
 export interface ChartPalette {
@@ -29,28 +46,83 @@ export interface ChartPalette {
 export const CHART_PALETTES: ChartPalette[] = [
   {
     id: 'contour',
-    label: 'Contour Ochre',
-    colors: ['#E96A17', '#2B7A78', '#D9A02E', '#4F6D7A', '#C84B31', '#6B8F71', '#8C5E58', '#3E885B'],
+    label: 'Emerald & Ink',
+    colors: ['#3ecf8e', '#24b47e', '#171717', '#644fc1', '#054cff', '#ffdb13', '#c7007e', '#707070'],
   },
   {
     id: 'forest',
-    label: 'Forest & Ink',
-    colors: ['#2F6F4E', '#5FA07B', '#1B4332', '#D4A373', '#E96A17', '#457B9D', '#8FA998', '#B56576'],
+    label: 'Deep Emerald',
+    colors: ['#24b47e', '#3ecf8e', '#146c4d', '#4ade80', '#171717', '#525252', '#9a9a9a', '#644fc1'],
   },
   {
     id: 'atlas',
-    label: 'Cartographic Atlas',
-    colors: ['#2563EB', '#0D9488', '#D97706', '#475569', '#DC2626', '#7C3AED', '#059669', '#64748B'],
+    label: 'Signal & Indigo',
+    colors: ['#054cff', '#3ecf8e', '#171717', '#644fc1', '#e2005a', '#ffdb13', '#24b47e', '#707070'],
   },
   {
     id: 'signal',
-    label: 'Editorial Signal',
-    colors: ['#C2410C', '#0F766E', '#1D4ED8', '#B45309', '#334155', '#BE123C', '#047857', '#6D28D9'],
+    label: 'Editorial Violet',
+    colors: ['#6b01c2', '#644fc1', '#3ecf8e', '#171717', '#c7007e', '#054cff', '#24b47e', '#707070'],
   },
   {
     id: 'mono',
-    label: 'Slate Monograph',
-    colors: ['#324E48', '#4F6F68', '#6B8E86', '#8AA9A2', '#A8C0BA', '#E96A17', '#1E2F2C', '#94B2A1'],
+    label: 'Monochrome',
+    colors: ['#171717', '#3ecf8e', '#525252', '#707070', '#9a9a9a', '#b2b2b2', '#24b47e', '#212121'],
+  },
+  {
+    id: 'ocean',
+    label: 'Ocean Depth',
+    colors: ['#0284c7', '#0ea5e9', '#0369a1', '#14b8a6', '#38bdf8', '#0f766e', '#1e40af', '#64748b'],
+  },
+  {
+    id: 'terracotta',
+    label: 'Terracotta Earth',
+    colors: ['#c2410c', '#ea580c', '#9a3412', '#d97706', '#78350f', '#0f766e', '#b45309', '#57534e'],
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset Coral',
+    colors: ['#f43f5e', '#fb7185', '#f97316', '#facc15', '#a855f7', '#ec4899', '#ef4444', '#fb923c'],
+  },
+  {
+    id: 'nord',
+    label: 'Nord Frost',
+    colors: ['#5e81ac', '#88c0d0', '#81a1c1', '#a3be8c', '#ebcb8b', '#bf616a', '#b48ead', '#4c566a'],
+  },
+  {
+    id: 'botanical',
+    label: 'Botanical Sage',
+    colors: ['#2f6f4e', '#5fa07b', '#8fa998', '#d4a373', '#457b9d', '#1b4332', '#b56576', '#a3b18a'],
+  },
+  {
+    id: 'solar',
+    label: 'Solar Amber',
+    colors: ['#d97706', '#f59e0b', '#b45309', '#eab308', '#ca8a04', '#dc2626', '#475569', '#0d9488'],
+  },
+  {
+    id: 'berry',
+    label: 'Berry Plum',
+    colors: ['#be185d', '#9d174d', '#7e22ce', '#a21caf', '#db2777', '#6d28d9', '#f43f5e', '#475569'],
+  },
+  {
+    id: 'civic',
+    label: 'Civic Blue',
+    colors: ['#1d4ed8', '#2563eb', '#3b82f6', '#0d9488', '#334155', '#60a5fa', '#64748b', '#1e3a8a'],
+  },
+  {
+    id: 'okabe_ito',
+    label: 'Okabe-Ito (Accessible)',
+    colors: ['#0072b2', '#e69f00', '#009e73', '#d55e00', '#cc79a7', '#56b4e9', '#f0e442', '#171717'],
+  },
+  {
+    id: 'diverging',
+    label: 'Warm–Cool Diverging',
+    colors: ['#b2182b', '#d6604d', '#f4a582', '#fddbc7', '#d1e5f0', '#92c5de', '#4393c3', '#2166ac'],
+  },
+  {
+    id: 'pastel',
+    label: 'Soft Studio',
+    colors: ['#6ee7b7', '#93c5fd', '#fcd34d', '#f9a8d4', '#c4b5fd', '#fdba74', '#5eead4', '#cbd5e1'],
   },
 ];
 
@@ -70,6 +142,7 @@ export interface ChartConfig {
   topN: number | 'all';
   histogramBins: number;
   paletteId: ChartPaletteId;
+  customColor?: string;
   xAxisLabel: string;
   yAxisLabel: string;
   showLegend: boolean;
@@ -592,7 +665,7 @@ export function buildChartSeries(dataset: SpatialDataset, config: ChartConfig): 
         count,
         minRange: lo,
         maxRange: hi,
-        color: palette.colors[0],
+        color: config.customColor || palette.colors[0],
       };
     });
 
@@ -797,7 +870,7 @@ export function buildChartSeries(dataset: SpatialDataset, config: ChartConfig): 
       count: item.count,
       color: isMultiColor
         ? palette.colors[idx % palette.colors.length]
-        : palette.colors[0],
+        : (config.customColor || palette.colors[0]),
     };
   });
 

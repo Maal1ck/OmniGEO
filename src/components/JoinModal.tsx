@@ -38,6 +38,7 @@ import {
 } from '../core/geoWorkerClient';
 import { useTheme } from '../core/theme';
 import { useI18n } from '../core/i18n';
+import { UiSelect } from './UiSelect';
 
 interface JoinModalProps {
   isOpen: boolean;
@@ -80,6 +81,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   const [outputName, setOutputName] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [completedSummary, setCompletedSummary] = useState<JoinExecutionSummary | null>(null);
 
   // Initialize datasets
   useEffect(() => {
@@ -97,6 +99,8 @@ export const JoinModal: React.FC<JoinModalProps> = ({
       setTargetDatasetId(datasets[0].id);
       setSourceDatasetId('');
     }
+    setCompletedSummary(null);
+    setErrorMsg(null);
   }, [datasets, initialTargetDatasetId, isOpen]);
 
   const targetDataset = useMemo(() => datasets.find(d => d.id === targetDatasetId), [datasets, targetDatasetId]);
@@ -109,9 +113,9 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   const hasFuzzyEligiblePair = useMemo(() => {
     if (!targetDataset || !sourceDataset) return false;
     return validKeyPairs.some(pair => {
-      const targetType = targetDataset.fields.find(field => field.name === pair.targetField)?.type;
-      const sourceType = sourceDataset.fields.find(field => field.name === pair.sourceField)?.type;
-      return targetType === 'string' && sourceType === 'string';
+      const tType = targetDataset.fields.find(field => field.name === pair.targetField)?.type;
+      const sType = sourceDataset.fields.find(field => field.name === pair.sourceField)?.type;
+      return !((tType === 'number' || tType === 'boolean') && (sType === 'number' || sType === 'boolean'));
     });
   }, [targetDataset, sourceDataset, validKeyPairs]);
 
@@ -215,7 +219,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           caseSensitive,
           fuzzyMatching: fuzzyMatching && hasFuzzyEligiblePair,
           fuzzyThreshold,
-          previewMaxRows: 500,
+          previewMaxRows: 1000,
         });
       } else {
         return executeSpatialJoin({
@@ -226,7 +230,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           selectedSourceFields: Array.from(selectedSourceFields),
           prefix: fieldPrefix,
           outputName: 'preview_join',
-          previewMaxRows: 500,
+          previewMaxRows: 1000,
         });
       }
     } catch {
@@ -329,7 +333,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
         onAddJoinedDataset(result.dataset);
         setIsProcessing(false);
-        onClose();
+        setCompletedSummary(result);
       } catch (err) {
         setIsProcessing(false);
         setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -435,19 +439,20 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                 )}
               </div>
 
-              <select
+              <UiSelect
+                compact
                 value={targetDatasetId}
-                onChange={(e) => setTargetDatasetId(e.target.value)}
-                className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-emerald-500 ${
-                  theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
-                }`}
-              >
-                {datasets.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.isNonSpatial ? 'Table' : d.geometryType} · {d.featureCount} rows)
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => {
+                  setTargetDatasetId(val);
+                  setCompletedSummary(null);
+                }}
+                ariaLabel={lang === 'fr' ? 'Couche cible' : 'Target layer'}
+                options={datasets.map((d) => ({
+                  value: d.id,
+                  label: d.name,
+                  sublabel: `${d.isNonSpatial ? 'Table' : d.geometryType} · ${d.featureCount.toLocaleString()} rows`,
+                }))}
+              />
               <p className="text-[10px] text-stone-500">
                 {lang === 'fr' 
                   ? 'La géométrie de cette couche (ou sa structure tabulaire) sera conservée dans le résultat.' 
@@ -473,19 +478,21 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                 )}
               </div>
 
-              <select
+              <UiSelect
+                compact
                 value={sourceDatasetId}
-                onChange={(e) => setSourceDatasetId(e.target.value)}
-                className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
-                  theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
-                }`}
-              >
-                {datasets.map(d => (
-                  <option key={d.id} value={d.id} disabled={d.id === targetDatasetId}>
-                    {d.name} ({d.isNonSpatial ? 'Table' : d.geometryType} · {d.featureCount} rows)
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => {
+                  setSourceDatasetId(val);
+                  setCompletedSummary(null);
+                }}
+                ariaLabel={lang === 'fr' ? 'Couche à joindre' : 'Join layer'}
+                options={datasets.map((d) => ({
+                  value: d.id,
+                  label: d.name,
+                  sublabel: `${d.isNonSpatial ? 'Table' : d.geometryType} · ${d.featureCount.toLocaleString()} rows`,
+                  disabled: d.id === targetDatasetId,
+                }))}
+              />
               <p className="text-[10px] text-stone-500">
                 {lang === 'fr' 
                   ? 'Ses attributs seront fusionnés avec la couche cible.' 
@@ -541,23 +548,20 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                           ? `Colonne cible #${idx + 1} :`
                           : `Target Key Field #${idx + 1} :`}
                       </label>
-                      <select
+                      <UiSelect
+                        compact
                         value={pair.targetField}
-                        onChange={(e) => handleUpdateKeyPair(idx, 'targetField', e.target.value)}
-                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
-                          theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
-                        }`}
-                      >
-                        <option value="">{lang === 'fr' ? '— Choisir —' : '— Select —'}</option>
-                        {targetDataset?.fields.map(f => (
-                          <option key={f.name} value={f.name}>
-                            {f.name} ({f.type})
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => handleUpdateKeyPair(idx, 'targetField', val)}
+                        placeholder={lang === 'fr' ? '— Choisir —' : '— Select —'}
+                        options={(targetDataset?.fields || []).map((f) => ({
+                          value: f.name,
+                          label: f.name,
+                          sublabel: f.type,
+                        }))}
+                      />
                     </div>
 
-                    <div className="hidden sm:flex items-center justify-center pb-2 text-amber-500 font-mono text-xs font-bold">
+                    <div className="hidden sm:flex items-center justify-center pb-2 text-[#24b47e] font-mono text-xs font-bold">
                       =
                     </div>
 
@@ -568,20 +572,17 @@ export const JoinModal: React.FC<JoinModalProps> = ({
                           ? `Colonne source #${idx + 1} :`
                           : `Join Key Field #${idx + 1} :`}
                       </label>
-                      <select
+                      <UiSelect
+                        compact
                         value={pair.sourceField}
-                        onChange={(e) => handleUpdateKeyPair(idx, 'sourceField', e.target.value)}
-                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border focus:outline-none focus:border-amber-500 ${
-                          theme === 'light' ? 'bg-white border-[#C2D2C2]' : 'bg-[#0C1312] border-stone-700'
-                        }`}
-                      >
-                        <option value="">{lang === 'fr' ? '— Choisir —' : '— Select —'}</option>
-                        {sourceDataset?.fields.map(f => (
-                          <option key={f.name} value={f.name}>
-                            {f.name} ({f.type})
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => handleUpdateKeyPair(idx, 'sourceField', val)}
+                        placeholder={lang === 'fr' ? '— Choisir —' : '— Select —'}
+                        options={(sourceDataset?.fields || []).map((f) => ({
+                          value: f.name,
+                          label: f.name,
+                          sublabel: f.type,
+                        }))}
+                      />
                     </div>
 
                     <button
@@ -832,57 +833,139 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             </div>
           )}
 
+          {/* COMPLETED FULL-DATASET RESULT BANNER */}
+          {completedSummary && (
+            <div className={`p-4 rounded-[8px] border space-y-2 ${
+              theme === 'light'
+                ? 'bg-[#eefbf5] border-[#3ecf8e] text-[#171717]'
+                : 'bg-[#3ecf8e]/12 border-[#3ecf8e]/60 text-white'
+            }`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-display font-semibold text-xs">
+                  <CheckCircle2 className="w-4 h-4 text-[#24b47e] shrink-0" />
+                  <span>
+                    {lang === 'fr'
+                      ? `Jointure terminée : ${completedSummary.dataset.name}`
+                      : `Join complete: ${completedSummary.dataset.name}`}
+                  </span>
+                </div>
+                <span className="font-mono text-xs font-semibold text-[#146c4d] dark:text-[#3ecf8e]">
+                  {completedSummary.matchedCount.toLocaleString()} / {completedSummary.targetCount.toLocaleString()} ({completedSummary.matchPercentage}%)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono opacity-85">
+                <span>
+                  {lang === 'fr' ? 'Exactes' : 'Exact'}: {(completedSummary.exactMatchedCount ?? (completedSummary.matchedCount - completedSummary.fuzzyMatchedCount)).toLocaleString()}
+                </span>
+                {completedSummary.fuzzyMatchedCount > 0 && (
+                  <span>
+                    {lang === 'fr' ? 'Floues' : 'Fuzzy'}: {completedSummary.fuzzyMatchedCount.toLocaleString()}
+                  </span>
+                )}
+                <span>
+                  {lang === 'fr' ? 'Non appariées' : 'Unmatched'}: {completedSummary.unmatchedCount.toLocaleString()}
+                </span>
+                <span>
+                  {lang === 'fr' ? 'Lignes créées' : 'Output rows'}: {completedSummary.dataset.featureCount.toLocaleString()}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* LIVE MATCH STATISTICS & PREVIEW */}
           {previewSummary && (
-            <div className={`p-4 rounded-xl border space-y-3 ${
-              theme === 'light' ? 'bg-white border-[#D4DFD3]' : 'bg-[#0C1312] border-stone-800'
+            <div className={`p-4 rounded-[8px] border space-y-3 ${
+              theme === 'light' ? 'bg-white border-[#dfdfdf]' : 'bg-[#1c1c1c] border-[#2e2e2e]'
             }`}>
-              <div className="flex items-center justify-between">
-                <span className="font-display font-bold text-xs flex items-center space-x-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>{lang === 'fr' ? 'Aperçu du résultat de la jointure :' : 'Live Join Simulation & Preview :'}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-display font-semibold text-xs flex items-center space-x-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#24b47e]" />
+                  <span>
+                    {previewSummary.isEstimate
+                      ? (lang === 'fr' ? 'Estimation (échantillon représentatif) :' : 'Preview Estimate (stratified sample) :')
+                      : (lang === 'fr' ? 'Comptage exact sur tout le jeu :' : 'Exact Full-Dataset Match Count :')}
+                  </span>
                 </span>
 
-                <div className="flex items-center space-x-2 text-[11px] font-mono">
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                    {previewSummary.matchedCount.toLocaleString()} {lang === 'fr' ? 'appariées' : 'matched'} ({previewSummary.matchPercentage}%)
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                  <span className="text-[#146c4d] dark:text-[#3ecf8e] font-semibold">
+                    {previewSummary.isEstimate
+                      ? `~${(previewSummary.estimatedMatchedCount ?? previewSummary.matchedCount).toLocaleString()} / ${previewSummary.targetCount.toLocaleString()} (${previewSummary.matchPercentage}%)`
+                      : `${previewSummary.matchedCount.toLocaleString()} / ${previewSummary.targetCount.toLocaleString()} (${previewSummary.matchPercentage}%)`}
                   </span>
                   {previewSummary.fuzzyMatchedCount > 0 && (
-                    <span className="text-amber-600 dark:text-amber-400">
+                    <span className={theme === 'light' ? 'text-[#525252]' : 'text-[#a3a3a3]'}>
                       {previewSummary.fuzzyMatchedCount.toLocaleString()} {lang === 'fr' ? 'floues' : 'fuzzy'}
+                      {previewSummary.isEstimate ? (lang === 'fr' ? ' dans l\'échantillon' : ' in sample') : ''}
                     </span>
                   )}
                   <span>·</span>
-                  <span className="text-stone-400">
-                    {previewSummary.dataset.featureCount.toLocaleString()} {lang === 'fr' ? 'entités générées' : 'output features'}
-                    {previewSummary.isEstimate
-                      ? (lang === 'fr' ? ' (échantillon 500)' : ' (sample of 500)')
-                      : ''}
+                  <span className="text-[#707070]">
+                    {previewSummary.isEstimate && previewSummary.sampleCount
+                      ? (lang === 'fr'
+                        ? `échantillon ${previewSummary.matchedCount.toLocaleString()}/${previewSummary.sampleCount.toLocaleString()}`
+                        : `sample ${previewSummary.matchedCount.toLocaleString()}/${previewSummary.sampleCount.toLocaleString()}`)
+                      : `${previewSummary.unmatchedCount.toLocaleString()} ${lang === 'fr' ? 'non appariées' : 'unmatched'}`}
+                  </span>
+                  <span>·</span>
+                  <span className="text-[#707070]">
+                    {(previewSummary.estimatedOutputCount ?? previewSummary.dataset.featureCount).toLocaleString()} {lang === 'fr' ? 'entités en sortie' : 'output rows'}
                   </span>
                 </div>
               </div>
 
+              {/* Match Diagnostics when unmatched keys exist or duplicate keys exist */}
+              {((previewSummary.unmatchedTargetKeySamples && previewSummary.unmatchedTargetKeySamples.length > 0 && previewSummary.matchPercentage < 100) ||
+                (previewSummary.duplicateSourceKeyCount ?? 0) > 0) && (
+                <div className={`px-3 py-2 rounded-[6px] border text-[11px] font-mono space-y-1 ${
+                  theme === 'light'
+                    ? 'bg-[#fafafa] border-[#ededed] text-[#525252]'
+                    : 'bg-[#202020] border-[#2e2e2e] text-[#a3a3a3]'
+                }`}>
+                  {previewSummary.unmatchedTargetKeySamples && previewSummary.unmatchedTargetKeySamples.length > 0 && previewSummary.matchPercentage < 100 && (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>
+                        <strong className="font-semibold">{lang === 'fr' ? 'Ex. clés cibles non appariées :' : 'Unmatched target keys:'}</strong>{' '}
+                        {previewSummary.unmatchedTargetKeySamples.join(', ')}
+                      </span>
+                      {previewSummary.sourceKeySamples && previewSummary.sourceKeySamples.length > 0 && (
+                        <span>
+                          <strong className="font-semibold">{lang === 'fr' ? 'Ex. clés source :' : 'Sample source keys:'}</strong>{' '}
+                          {previewSummary.sourceKeySamples.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(previewSummary.duplicateSourceKeyCount ?? 0) > 0 && (
+                    <div>
+                      <strong className="font-semibold">{lang === 'fr' ? 'Clés source en doublon :' : 'Duplicate source keys:'}</strong>{' '}
+                      {(previewSummary.duplicateSourceKeyCount ?? 0).toLocaleString()} (first match used per key)
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Sample Table */}
-              <div className={`rounded-xl border overflow-x-auto ${
-                theme === 'light' ? 'border-[#D4DFD3]' : 'border-stone-800/80'
+              <div className={`rounded-[6px] border overflow-x-auto ${
+                theme === 'light' ? 'border-[#dfdfdf]' : 'border-[#2e2e2e]'
               }`}>
                 <table className="w-full text-left text-[11px] font-mono border-collapse">
-                  <thead className={theme === 'light' ? 'bg-[#ECF3E9]' : 'bg-[#101917]'}>
+                  <thead className={theme === 'light' ? 'bg-[#fafafa]' : 'bg-[#202020]'}>
                     <tr>
-                      <th className="p-2 text-stone-400 font-medium border-b border-stone-200 dark:border-stone-800">#</th>
+                      <th className="p-2 text-[#707070] font-medium border-b border-[#ededed] dark:border-[#2e2e2e]">#</th>
                       {previewSummary.dataset.fields.slice(0, 5).map(f => (
-                        <th key={f.name} className="p-2 text-stone-700 dark:text-stone-300 font-semibold border-b border-stone-200 dark:border-stone-800 truncate max-w-[120px]">
+                        <th key={f.name} className="p-2 text-[#171717] dark:text-[#e5e5e5] font-semibold border-b border-[#ededed] dark:border-[#2e2e2e] truncate max-w-[120px]">
                           {f.name}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-200 dark:divide-stone-800/50">
+                  <tbody className="divide-y divide-[#ededed] dark:divide-[#2e2e2e]">
                     {previewSummary.sampleRows.slice(0, 4).map((row, idx) => (
-                      <tr key={idx} className={theme === 'light' ? 'hover:bg-stone-50' : 'hover:bg-stone-900/50'}>
-                        <td className="p-2 text-stone-400">{idx + 1}</td>
+                      <tr key={idx} className={theme === 'light' ? 'hover:bg-[#fafafa]' : 'hover:bg-[#2a2a2a]/60'}>
+                        <td className="p-2 text-[#707070]">{idx + 1}</td>
                         {previewSummary.dataset.fields.slice(0, 5).map(f => (
-                          <td key={f.name} className="p-2 text-stone-800 dark:text-stone-200 truncate max-w-[120px]">
+                          <td key={f.name} className="p-2 text-[#171717] dark:text-[#e5e5e5] truncate max-w-[120px]">
                             {String(row[f.name] ?? '—')}
                           </td>
                         ))}
@@ -895,7 +978,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800/60 text-rose-300 text-xs flex items-center space-x-2">
+            <div className="p-3 rounded-[6px] bg-rose-950/40 border border-rose-800/60 text-rose-300 text-xs flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{errorMsg}</span>
             </div>
@@ -906,12 +989,18 @@ export const JoinModal: React.FC<JoinModalProps> = ({
         <div className={`p-4 border-t flex items-center justify-between ${
           theme === 'light' ? 'bg-[#F3F8F1] border-[#D4DFD3]' : 'bg-[#0C1412] border-stone-800'
         }`}>
-          <div className="text-xs font-mono text-stone-500">
-            {previewSummary ? (
+          <div className="text-xs font-mono text-[#707070]">
+            {completedSummary ? (
               <span>
-                {lang === 'fr' 
-                  ? `+${selectedSourceFields.size} attributs ajoutés sur ${previewSummary.dataset.featureCount} entités` 
-                  : `+${selectedSourceFields.size} fields added to ${previewSummary.dataset.featureCount} features`}
+                {lang === 'fr'
+                  ? `+${selectedSourceFields.size} attributs ajoutés sur ${completedSummary.dataset.featureCount.toLocaleString()} entités`
+                  : `+${selectedSourceFields.size} fields added to ${completedSummary.dataset.featureCount.toLocaleString()} features`}
+              </span>
+            ) : previewSummary ? (
+              <span>
+                {lang === 'fr'
+                  ? `+${selectedSourceFields.size} attributs sur ${(previewSummary.estimatedOutputCount ?? previewSummary.dataset.featureCount).toLocaleString()} entités`
+                  : `+${selectedSourceFields.size} fields on ${(previewSummary.estimatedOutputCount ?? previewSummary.dataset.featureCount).toLocaleString()} features`}
               </span>
             ) : null}
           </div>
@@ -920,24 +1009,26 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                theme === 'light' ? 'bg-white border-stone-300 hover:bg-stone-100 text-stone-700' : 'bg-stone-900 border-stone-800 hover:bg-stone-800 text-stone-300'
+              className={`px-4 py-2 rounded-[6px] text-xs font-medium border transition-colors ${
+                theme === 'light' ? 'bg-white border-[#dfdfdf] hover:bg-[#fafafa] text-[#171717]' : 'bg-[#1c1c1c] border-[#363636] hover:bg-[#2a2a2a] text-[#e5e5e5]'
               }`}
             >
-              {lang === 'fr' ? 'Annuler' : 'Cancel'}
+              {completedSummary ? (lang === 'fr' ? 'Fermer' : 'Done') : (lang === 'fr' ? 'Annuler' : 'Cancel')}
             </button>
 
             <button
               type="button"
               onClick={handleExecute}
               disabled={isProcessing || !targetDataset || !sourceDataset}
-              className="flex items-center space-x-2 px-5 py-2 rounded-xl text-xs font-display font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 shadow-md shadow-amber-950/40 disabled:opacity-40 disabled:cursor-not-allowed transition-all transform active:scale-95"
+              className="flex items-center space-x-2 px-5 py-2 rounded-[6px] text-xs font-medium bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <GitMerge className="w-3.5 h-3.5" />
               <span>
                 {isProcessing
                   ? (lang === 'fr' ? 'Jointure en cours...' : 'Joining...')
-                  : (lang === 'fr' ? 'Exécuter la jointure' : 'Execute Join')}
+                  : completedSummary
+                    ? (lang === 'fr' ? 'Relancer la jointure' : 'Run Join Again')
+                    : (lang === 'fr' ? 'Exécuter la jointure' : 'Execute Join')}
               </span>
             </button>
           </div>

@@ -71,16 +71,16 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
         : exportBg === 'white'
           ? '#FFFFFF'
           : exportBg === 'dark'
-            ? '#0E1615'
+            ? '#1C1C1C'
             : theme === 'light'
               ? '#FFFFFF'
-              : '#0E1615';
+              : '#1C1C1C';
 
-    const ink = isLightSurface ? '#141F1D' : '#EAEEE8';
-    const mutedInk = isLightSurface ? '#556B65' : '#94B2A1';
-    const gridColor = isLightSurface ? '#E2EBE1' : '#1F312E';
-    const axisColor = isLightSurface ? '#B8C9B7' : '#324E48';
-    const surfaceStroke = isLightSurface ? '#D4DFD3' : '#1E2F2C';
+    const ink = isLightSurface ? '#171717' : '#FFFFFF';
+    const mutedInk = isLightSurface ? '#707070' : '#9A9A9A';
+    const gridColor = isLightSurface ? '#EDEDED' : '#2E2E2E';
+    const axisColor = isLightSurface ? '#C7C7C7' : '#404040';
+    const surfaceStroke = isLightSurface ? '#DFDFDF' : '#2E2E2E';
     const palette = getChartPalette(config.paletteId);
 
     const hasTitle = Boolean(config.title.trim());
@@ -140,9 +140,9 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
             x={32}
             y={compact ? 26 : 36}
             fill={ink}
-            fontFamily="Syne, Sora, sans-serif"
+            fontFamily="Inter, Helvetica Neue, Arial, sans-serif"
             fontSize={compact ? 15 : 21}
-            fontWeight={700}
+            fontWeight={500}
             letterSpacing="-0.02em"
           >
             {truncateLabel(config.title.trim(), compact ? 52 : 68)}
@@ -153,7 +153,7 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
             x={32}
             y={hasTitle ? 58 : 34}
             fill={mutedInk}
-            fontFamily="Sora, sans-serif"
+            fontFamily="Inter, Helvetica Neue, Arial, sans-serif"
             fontSize={12.5}
           >
             {truncateLabel(config.subtitle.trim(), 96)}
@@ -165,7 +165,7 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
             y={34}
             textAnchor="end"
             fill={mutedInk}
-            fontFamily="IBM Plex Mono, monospace"
+            fontFamily="ui-monospace, Menlo, Monaco, Consolas, monospace"
             fontSize={10.5}
           >
             {result.isSampled
@@ -205,7 +205,7 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
           ? `${linePath} L ${(margin.left + (items.length - 1) * stepX + stepX / 2).toFixed(1)} ${zeroY.toFixed(1)} L ${(margin.left + stepX / 2).toFixed(1)} ${zeroY.toFixed(1)} Z`
           : '';
 
-      const barColor = palette.colors[0];
+      const barColor = config.customColor || palette.colors[0];
 
       return (
         <g>
@@ -328,7 +328,7 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
                       cx={cx}
                       cy={cy}
                       r={isHovered ? 5.5 : items.length <= 28 ? 3.5 : 2}
-                      fill={isLightSurface ? '#FFFFFF' : '#0E1615'}
+                      fill={isLightSurface ? '#FFFFFF' : '#1c1c1c'}
                       stroke={barColor}
                       strokeWidth={2}
                     />
@@ -681,8 +681,8 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
       const yDomMax = yTicks[yTicks.length - 1];
       const xPos = (val: number) => margin.left + ((val - xDomMin) / (xDomMax - xDomMin || 1)) * plotW;
       const yPos = (val: number) => margin.top + plotH - ((val - yDomMin) / (yDomMax - yDomMin || 1)) * plotH;
-      const dotColor = palette.colors[0];
-      const trendColor = palette.colors[1] || '#2B7A78';
+      const dotColor = config.customColor || palette.colors[0];
+      const trendColor = palette.colors[1] || '#24b47e';
 
       return (
         <g>
@@ -820,13 +820,13 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
             width={boxW}
             height={boxH}
             rx={8}
-            fill={isLightSurface ? '#141F1D' : '#FFFFFF'}
+            fill={isLightSurface ? '#171717' : '#FFFFFF'}
             fillOpacity={0.96}
           />
           <text
             x={tx + 12}
             y={ty + 19}
-            fill={isLightSurface ? '#FFFFFF' : '#141F1D'}
+            fill={isLightSurface ? '#FFFFFF' : '#171717'}
             fontFamily="Sora, sans-serif"
             fontSize={11.5}
             fontWeight={600}
@@ -836,7 +836,7 @@ export const ExploratoryChartCanvas = forwardRef<SVGSVGElement, ExploratoryChart
           <text
             x={tx + 12}
             y={ty + 36}
-            fill={isLightSurface ? '#C8DAD0' : '#475E59'}
+            fill={isLightSurface ? '#d4d4d4' : '#707070'}
             fontFamily="IBM Plex Mono, monospace"
             fontSize={10.5}
           >
