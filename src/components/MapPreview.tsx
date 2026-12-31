@@ -35,6 +35,8 @@ import {
   Filter,
   Plus,
   Trash2,
+  Tag,
+  Edit3,
 } from 'lucide-react';
 import { SpatialDataset, ConversionJob, SupportedFormat } from '../types/gis';
 import { getCRSByCode } from '../core/crsDefinitions';
@@ -50,11 +52,14 @@ import {
 import { useI18n } from '../core/i18n';
 import { useTheme } from '../core/theme';
 import { createFastCanvasPointLayer, FastCanvasPointLayerInstance } from '../core/fastCanvasPointLayer';
+import { createPointLabelLayer, PointLabelLayerInstance } from '../core/pointLabelLayer';
+import { UiSelect } from './UiSelect';
 
 interface MapPreviewProps {
   dataset: SpatialDataset | null;
   datasets: SpatialDataset[];
   onSelectDataset: (dataset: SpatialDataset) => void;
+  onOpenGdbEditor?: (datasetId: string, featureIndex?: number | null) => void;
   processedJob?: ConversionJob | null;
   isOverlayOpen?: boolean;
 }
@@ -84,6 +89,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   dataset,
   datasets,
   onSelectDataset,
+  onOpenGdbEditor,
   processedJob,
   isOverlayOpen = false,
 }) => {
@@ -95,8 +101,10 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const multiGeojsonLayersRef = useRef<Map<string, L.GeoJSON | FastCanvasPointLayerInstance>>(new Map());
   const multiGeojsonSourceRefs = useRef<Map<string, { geojson: any; crsCode: string }>>(new Map());
+  const pointLabelLayersRef = useRef<Map<string, PointLabelLayerInstance>>(new Map());
   const outputGeojsonLayerRef = useRef<L.GeoJSON | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const pendingScrollRowRef = useRef<{ datasetId: string; featureIndex: number } | null>(null);
 
   const [basemap, setBasemap] = useState<'dark' | 'osm' | 'satellite' | 'offline_grid'>(() => theme === 'light' ? 'osm' : 'dark');
 
@@ -220,7 +228,14 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
   const [isSwipeMode, setIsSwipeMode] = useState(false);
   const [swipePosition, setSwipePosition] = useState(50);
   const [isDraggingSwipe, setIsDraggingSwipe] = useState(false);
-  const [selectedFeatureProps, setSelectedFeatureProps] = useState<Record<string, any> | null>(null);
+  const [selectedFeature, setSelectedFeature] = useState<{
+    datasetId: string;
+    featureIndex: number;
+    properties: Record<string, any>;
+  } | null>(null);
+  const [layerLabels, setLayerLabels] = useState<
+    Record<string, { enabled: boolean; field1: string; field2: string }>
+  >({});
   const [activeBottomTab, setActiveBottomTab] = useState<'attributes' | 'query' | 'metadata' | 'validation'>('query');
   const [attributeTableHeight, setAttributeTableHeight] = useState(() =>
     Math.min(256, Math.max(120, Math.floor(window.innerHeight * 0.55)))
@@ -565,9 +580,9 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               opacity: style.opacity,
               radius: featureCount > 100000 ? 2 : 3,
             },
-            (clickedFeature) => {
-              onSelectDataset(d);
-              setSelectedFeatureProps(clickedFeature.properties || {});
+            (clickedFeature, featureIndex) => {
+              const sourceFeature = d.geojson?.features?.[featureIndex] || clickedFeature;
+              selectFeature(d, sourceFeature, featureIndex, { fromMap: true, zoom: false });
             }
           );
         } else {
@@ -600,8 +615,10 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
           newLayer.on('click', (event: L.LeafletMouseEvent) => {
             const clickedFeature = (event.layer as any)?.feature;
             if (clickedFeature) {
-              onSelectDataset(d);
-              setSelectedFeatureProps(clickedFeature.properties || {});
+              const idx = rawFeatures.indexOf(clickedFeature);
+              const safeIdx = idx >= 0 ? idx : 0;
+              const sourceFeature = d.geojson?.features?.[safeIdx] || clickedFeature;
+              selectFeature(d, sourceFeature, safeIdx, { fromMap: true, zoom: false });
             }
           });
         }
@@ -622,6 +639,88 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
       }
     });
   }, [datasets, visibleLayerIds, layerStyles, dataset?.id]);
+
+  // Helper to update per-layer point label settings
+  const updateLayerLabels = (
+    layerId: string,
+    patch: Partial<{ enabled: boolean; field1: string; field2: string }>,
+  ) => {
+    setLayerLabels(prev => {
+      const existing = prev[layerId] || { enabled: false, field1: '', field2: '' };
+      return {
+        ...prev,
+        [layerId]: { ...existing, ...patch },
+      };
+    });
+  };
+
+  const getDefaultLabelField = (target: SpatialDataset | null): string => {
+    if (!target?.fields?.length) return '';
+    const preferred = target.fields.find(f =>
+      /nom|name|label|title|titre|code|ref|id/i.test(f.name)
+    );
+    return preferred ? preferred.name : target.fields[0].name;
+  };
+
+  const toggleActiveLayerLabels = () => {
+    if (!dataset || dataset.isNonSpatial) return;
+    const current = layerLabels[dataset.id];
+    const nextEnabled = !current?.enabled;
+    const fallbackField = current?.field1 || getDefaultLabelField(dataset);
+    updateLayerLabels(dataset.id, {
+      enabled: nextEnabled,
+      field1: fallbackField,
+      field2: current?.field2 || '',
+    });
+    if (nextEnabled) {
+      setIsLegendOpen(true);
+      setLegendTab('style');
+    }
+  };
+
+  // Render Canvas2D point labels (1 or 2 attributes) aligned to WGS84 coordinates
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    const activeIds = new Set(datasets.map(d => d.id));
+    pointLabelLayersRef.current.forEach((layer, id) => {
+      const cfg = layerLabels[id];
+      if (!activeIds.has(id) || !visibleLayerIds.has(id) || !cfg?.enabled) {
+        map.removeLayer(layer);
+        pointLabelLayersRef.current.delete(id);
+      }
+    });
+
+    const isLight = theme === 'light';
+    datasets.forEach(d => {
+      const cfg = layerLabels[d.id];
+      if (!visibleLayerIds.has(d.id) || !cfg?.enabled || (!cfg.field1 && !cfg.field2)) return;
+      if (d.isNonSpatial || !d.geojson || !d.detectedCRS) return;
+      if (!getCRSByCode(d.detectedCRS.code)) return;
+
+      try {
+        const reprojection = getCachedWgs84(d.geojson, d.detectedCRS.code);
+        const wgsFeatures = reprojection.geojson?.features || [];
+        const labelConfig = {
+          enabled: true,
+          field1: cfg.field1,
+          field2: cfg.field2,
+          isLight,
+        };
+        const existing = pointLabelLayersRef.current.get(d.id);
+        if (existing) {
+          existing.update(wgsFeatures, labelConfig);
+        } else {
+          const labelLayer = createPointLabelLayer(wgsFeatures, labelConfig);
+          labelLayer.addTo(map);
+          pointLabelLayersRef.current.set(d.id, labelLayer);
+        }
+      } catch (err) {
+        console.error(`Label layer error for ${d.name}:`, err);
+      }
+    });
+  }, [datasets, visibleLayerIds, layerLabels, theme]);
 
   // Render Processed Output comparison layer
   useEffect(() => {
@@ -743,96 +842,148 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     }
   }, [datasets]);
 
-  // Temporary feature highlight layer reference
+  // Persistent selected feature highlight & temporary multi-feature highlight refs
   const featureHighlightRef = useRef<L.Layer | null>(null);
+  const multiHighlightRef = useRef<L.Layer | null>(null);
 
-  // Zoom to specific feature clicked in attribute table
-  const zoomToFeature = (feature: any, rowIdx: number) => {
+  const clearSelectedFeature = () => {
+    setSelectedFeature(null);
+    pendingScrollRowRef.current = null;
     const map = mapInstanceRef.current;
-    if (!map || !feature) return;
+    if (map && featureHighlightRef.current) {
+      map.removeLayer(featureHighlightRef.current);
+      featureHighlightRef.current = null;
+    }
+  };
 
-    setSelectedFeatureProps(feature.properties || {});
+  // Sync persistent emerald highlight layer with selectedFeature state
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (featureHighlightRef.current) {
+      map.removeLayer(featureHighlightRef.current);
+      featureHighlightRef.current = null;
+    }
+
+    if (!selectedFeature) return;
+    const targetDataset = datasets.find(d => d.id === selectedFeature.datasetId);
+    if (!targetDataset || targetDataset.isNonSpatial) return;
+    const sourceFeatures =
+      targetDataset.geojson?.features ||
+      (targetDataset.geojson?.type === 'Feature' ? [targetDataset.geojson] : []);
+    const feature = sourceFeatures[selectedFeature.featureIndex];
+    if (!feature?.geometry) return;
 
     try {
-      const sourceCRS = dataset?.detectedCRS?.code || 'EPSG:4326';
+      const sourceCRS = targetDataset.detectedCRS?.code || 'EPSG:4326';
       let geo = feature;
       if (sourceCRS !== 'EPSG:4326' && getCRSByCode(sourceCRS)) {
-        const rep = reprojectGeoJSON({ type: 'FeatureCollection', features: [feature] }, sourceCRS, 'EPSG:4326');
+        const rep = reprojectGeoJSON(
+          { type: 'FeatureCollection', features: [feature] },
+          sourceCRS,
+          'EPSG:4326',
+        );
         if (rep.geojson.features && rep.geojson.features[0]) {
           geo = rep.geojson.features[0];
         }
       }
 
-      // Remove previous feature highlight
-      if (featureHighlightRef.current) {
-        map.removeLayer(featureHighlightRef.current);
-        featureHighlightRef.current = null;
-      }
-
-      const tempLayer = L.geoJSON(geo, {
+      const highlightLayer = L.geoJSON(geo, {
+        interactive: false,
         style: {
-          color: '#E96A17',
-          weight: 4,
-          fillColor: '#E96A17',
-          fillOpacity: 0.6,
+          color: '#3ecf8e',
+          weight: 4.5,
+          opacity: 1,
+          fillColor: '#3ecf8e',
+          fillOpacity: 0.35,
         },
-        pointToLayer: (_f, latlng) => {
-          return L.circleMarker(latlng, {
-            radius: 10,
-            fillColor: '#E96A17',
-            color: '#FFFFFF',
-            weight: 3,
-            fillOpacity: 0.95,
-          });
-        }
+        pointToLayer: (_f, latlng) =>
+          L.layerGroup([
+            L.circleMarker(latlng, {
+              interactive: false,
+              radius: 14,
+              fillColor: '#3ecf8e',
+              color: '#3ecf8e',
+              weight: 2,
+              opacity: 0.85,
+              fillOpacity: 0.22,
+            }),
+            L.circleMarker(latlng, {
+              interactive: false,
+              radius: 7,
+              fillColor: '#3ecf8e',
+              color: theme === 'light' ? '#171717' : '#ffffff',
+              weight: 2.5,
+              opacity: 1,
+              fillOpacity: 1,
+            }),
+          ]) as unknown as L.Layer,
       }).addTo(map);
 
-      featureHighlightRef.current = tempLayer;
-
-      // Auto-remove highlight layer after 4 seconds
-      setTimeout(() => {
-        if (featureHighlightRef.current === tempLayer) {
-          map.removeLayer(tempLayer);
-          featureHighlightRef.current = null;
-        }
-      }, 4000);
-
-      const bounds = tempLayer.getBounds();
-      if (bounds.isValid()) {
-        const isPoint = geo.geometry?.type === 'Point' || geo.geometry?.type === 'MultiPoint';
-        const center = bounds.getCenter();
-
-        if (isPoint) {
-          map.setView(center, 16, { animate: true });
-        } else {
-          map.fitBounds(bounds, { padding: [60, 60], maxZoom: 17, animate: true });
-        }
-
-        // Display brief interactive popup at the feature's location
-        const propKeys = Object.keys(feature.properties || {}).slice(0, 4);
-        const propRows = propKeys.map(k => `
-          <div style="display:flex; justify-content:space-between; gap:10px; font-size:11px; padding:1px 0;">
-            <span style="color:#62827C; font-family:'Sora',sans-serif;">${k}:</span>
-            <span style="font-family:'IBM Plex Mono',monospace; font-weight:600; color:#141F1D;">${String(feature.properties[k])}</span>
-          </div>
-        `).join('');
-
-        L.popup({ autoClose: true, closeOnClick: true, offset: [0, -8] })
-          .setLatLng(center)
-          .setContent(`
-            <div style="font-family: 'Sora', sans-serif; font-size: 11px; padding: 4px; min-width: 150px; color: #141F1D;">
-              <div style="font-weight: 700; font-family: 'IBM Plex Mono', monospace; border-bottom: 1px solid #E3EAE1; padding-bottom: 3px; margin-bottom: 4px; color: #CE5311; display:flex; justify-content:space-between;">
-                <span>Feature #${rowIdx + 1}</span>
-                <span style="font-size:10px; color:#62827C;">${geo.geometry?.type || 'Geometry'}</span>
-              </div>
-              ${propRows || '<div style="color:#94B2A1; font-style:italic;">No attributes</div>'}
-            </div>
-          `)
-          .openOn(map);
-      }
+      featureHighlightRef.current = highlightLayer;
     } catch (err) {
-      console.error('Failed to zoom to feature:', err);
+      console.error('Failed to highlight selected feature:', err);
     }
+  }, [selectedFeature, datasets, theme]);
+
+  // Select a feature consistently across map, attribute table, and editor
+  const selectFeature = (
+    targetDataset: SpatialDataset,
+    feature: any,
+    featureIndex: number,
+    options?: { fromMap?: boolean; zoom?: boolean },
+  ) => {
+    if (!feature) return;
+    if (targetDataset.id !== dataset?.id) {
+      onSelectDataset(targetDataset);
+    }
+    setSelectedFeature({
+      datasetId: targetDataset.id,
+      featureIndex,
+      properties: feature.properties || {},
+    });
+
+    if (options?.fromMap) {
+      setActiveBottomTab('attributes');
+      pendingScrollRowRef.current = { datasetId: targetDataset.id, featureIndex };
+    }
+
+    if (options?.zoom && !targetDataset.isNonSpatial) {
+      const map = mapInstanceRef.current;
+      if (!map) return;
+      try {
+        const sourceCRS = targetDataset.detectedCRS?.code || 'EPSG:4326';
+        let geo = feature;
+        if (sourceCRS !== 'EPSG:4326' && getCRSByCode(sourceCRS)) {
+          const rep = reprojectGeoJSON(
+            { type: 'FeatureCollection', features: [feature] },
+            sourceCRS,
+            'EPSG:4326',
+          );
+          if (rep.geojson.features && rep.geojson.features[0]) {
+            geo = rep.geojson.features[0];
+          }
+        }
+        const tempBounds = L.geoJSON(geo).getBounds();
+        if (tempBounds.isValid()) {
+          const isPoint = geo.geometry?.type === 'Point' || geo.geometry?.type === 'MultiPoint';
+          if (isPoint) {
+            map.setView(tempBounds.getCenter(), Math.max(map.getZoom(), 15), { animate: true });
+          } else {
+            map.fitBounds(tempBounds, { padding: [60, 60], maxZoom: 17, animate: true });
+          }
+        }
+      } catch (err) {
+        console.error('Failed to zoom to feature:', err);
+      }
+    }
+  };
+
+  // Zoom to specific feature clicked in attribute table (no white popup)
+  const zoomToFeature = (feature: any, rowIdx: number) => {
+    if (!dataset || !feature) return;
+    selectFeature(dataset, feature, rowIdx, { fromMap: false, zoom: true });
   };
 
   const features = dataset?.geojson?.features || (dataset?.geojson?.type === 'Feature' ? [dataset.geojson] : []);
@@ -843,6 +994,7 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     setShowSelectedOnly(false);
     setTablePage(0);
     setQueryConfig(createDefaultTableQueryConfig());
+    setSelectedFeature(prev => (prev && prev.datasetId === dataset?.id ? prev : null));
     if (dataset?.isNonSpatial) {
       setExportFormat('csv');
     }
@@ -872,6 +1024,48 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
     safeTablePage * tablePageSize,
     safeTablePage * tablePageSize + tablePageSize
   );
+
+  // When a feature is clicked on the map, jump to its page and scroll its row into view
+  useEffect(() => {
+    const pending = pendingScrollRowRef.current;
+    if (!pending || !dataset || pending.datasetId !== dataset.id) return;
+
+    const pos = queriedRowIndices.indexOf(pending.featureIndex);
+    if (pos === -1) {
+      // Ensure the clicked feature is not hidden by an active filter
+      if (showSelectedOnly) {
+        setShowSelectedOnly(false);
+        return;
+      }
+      if (queryConfig.globalSearch || queryConfig.rules.length > 0) {
+        setQueryConfig(createDefaultTableQueryConfig());
+        return;
+      }
+      pendingScrollRowRef.current = null;
+      return;
+    }
+
+    const targetPage = Math.floor(pos / tablePageSize);
+    if (tablePage !== targetPage) {
+      setTablePage(targetPage);
+      return;
+    }
+
+    if (activeBottomTab !== 'attributes') {
+      setActiveBottomTab('attributes');
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const rowEl = document.getElementById(`map-attr-row-${pending.featureIndex}`);
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      pendingScrollRowRef.current = null;
+    }, 60);
+
+    return () => window.clearTimeout(timer);
+  }, [selectedFeature, dataset?.id, queriedRowIndices, tablePage, activeBottomTab, showSelectedOnly, queryConfig]);
 
   const toggleRowSelection = (originalIdx: number, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -973,9 +1167,9 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
         collection = reprojectGeoJSON(collection, sourceCRS, 'EPSG:4326').geojson;
       }
 
-      if (featureHighlightRef.current) {
-        map.removeLayer(featureHighlightRef.current);
-        featureHighlightRef.current = null;
+      if (multiHighlightRef.current) {
+        map.removeLayer(multiHighlightRef.current);
+        multiHighlightRef.current = null;
       }
 
       const renderer = canvasRendererRef.current || undefined;
@@ -998,11 +1192,11 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
           }),
       }).addTo(map);
 
-      featureHighlightRef.current = tempLayer;
+      multiHighlightRef.current = tempLayer;
       setTimeout(() => {
-        if (featureHighlightRef.current === tempLayer) {
+        if (multiHighlightRef.current === tempLayer) {
           map.removeLayer(tempLayer);
-          featureHighlightRef.current = null;
+          multiHighlightRef.current = null;
         }
       }, 4500);
 
@@ -1109,6 +1303,27 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
 
         {/* Map View & Analytical Controls */}
         <div className="flex flex-wrap items-center justify-end gap-2">
+
+          {/* Point Labels Toggle */}
+          {dataset && !dataset.isNonSpatial && dataset.fields.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleActiveLayerLabels}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg transition-colors border text-xs ${
+                layerLabels[dataset.id]?.enabled
+                  ? theme === 'light'
+                    ? 'bg-[#eefbf5] border-[#3ecf8e] text-[#146c4d] font-semibold'
+                    : 'bg-[#3ecf8e]/15 border-[#3ecf8e]/70 text-[#3ecf8e] font-semibold'
+                  : theme === 'light'
+                    ? 'bg-white hover:bg-[#fafafa] text-[#171717] border-[#dfdfdf]'
+                    : 'bg-[#1c1c1c] hover:bg-[#2a2a2a] text-[#d4d4d4] border-[#363636]'
+              }`}
+              title={isFr ? 'Afficher ou masquer les étiquettes de points' : 'Toggle point labels'}
+            >
+              <Tag className={`w-3.5 h-3.5 ${layerLabels[dataset.id]?.enabled ? 'text-[#24b47e]' : 'text-[#707070]'}`} />
+              <span className="hidden sm:inline">{isFr ? 'Étiquettes' : 'Labels'}</span>
+            </button>
+          )}
 
           {/* Zoom to extent */}
           <button
@@ -1594,6 +1809,121 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                   </div>
                 </div>
 
+                {/* Point Labels (Étiquettes) Card */}
+                {!dataset.isNonSpatial && dataset.fields.length > 0 && (() => {
+                  const lblCfg = layerLabels[dataset.id] || { enabled: false, field1: '', field2: '' };
+                  const sampleProps = features[0]?.properties || {};
+                  const sample1 = lblCfg.field1 && sampleProps[lblCfg.field1] !== undefined && sampleProps[lblCfg.field1] !== null
+                    ? String(sampleProps[lblCfg.field1])
+                    : '';
+                  const sample2 = lblCfg.field2 && lblCfg.field2 !== lblCfg.field1 && sampleProps[lblCfg.field2] !== undefined && sampleProps[lblCfg.field2] !== null
+                    ? String(sampleProps[lblCfg.field2])
+                    : '';
+                  const attrOptions = [
+                    { value: '', label: isFr ? 'Aucun' : 'None' },
+                    ...dataset.fields.map(f => ({ value: f.name, label: f.name, sublabel: f.type })),
+                  ];
+
+                  return (
+                    <div className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
+                      theme === 'light'
+                        ? 'bg-white border-[#dfdfdf] text-[#171717]'
+                        : 'bg-[#1c1c1c] border-[#363636] text-white'
+                    }`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Tag className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0" />
+                          <span className="font-semibold text-xs truncate">
+                            {isFr ? 'Étiquettes (Points)' : 'Point Labels'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => updateLayerLabels(dataset.id, {
+                            enabled: !lblCfg.enabled,
+                            field1: lblCfg.field1 || getDefaultLabelField(dataset),
+                          })}
+                          className={`px-2.5 py-1 rounded-[5px] text-[11px] font-medium border transition-colors cursor-pointer ${
+                            lblCfg.enabled
+                              ? 'bg-[#3ecf8e] border-[#3ecf8e] text-[#121212] hover:bg-[#24b47e]'
+                              : theme === 'light'
+                                ? 'bg-[#fafafa] border-[#dfdfdf] text-[#525252] hover:border-[#c7c7c7]'
+                                : 'bg-[#202020] border-[#363636] text-[#d4d4d4] hover:border-[#4d4d4d]'
+                          }`}
+                        >
+                          {lblCfg.enabled ? (isFr ? 'Actif' : 'On') : (isFr ? 'Inactif' : 'Off')}
+                        </button>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="space-y-1">
+                          <label className={`text-[10.5px] font-medium block ${
+                            theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'
+                          }`}>
+                            {isFr ? 'Attribut principal' : 'Attribute 1'}
+                          </label>
+                          <UiSelect
+                            compact
+                            value={lblCfg.field1}
+                            onChange={(val) => updateLayerLabels(dataset.id, {
+                              field1: val,
+                              enabled: val ? true : lblCfg.enabled,
+                            })}
+                            options={attrOptions}
+                            placeholder={isFr ? 'Choisir un attribut…' : 'Select attribute…'}
+                            ariaLabel={isFr ? 'Attribut principal des étiquettes' : 'Primary label attribute'}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className={`text-[10.5px] font-medium block ${
+                            theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'
+                          }`}>
+                            {isFr ? 'Attribut secondaire (optionnel)' : 'Attribute 2 (optional)'}
+                          </label>
+                          <UiSelect
+                            compact
+                            value={lblCfg.field2}
+                            onChange={(val) => updateLayerLabels(dataset.id, {
+                              field2: val,
+                              enabled: val ? true : lblCfg.enabled,
+                            })}
+                            options={attrOptions}
+                            placeholder={isFr ? 'Aucun' : 'None'}
+                            ariaLabel={isFr ? 'Attribut secondaire des étiquettes' : 'Secondary label attribute'}
+                          />
+                        </div>
+
+                        {(sample1 || sample2) && (
+                          <div className={`pt-2 border-t flex items-center justify-between gap-2 ${
+                            theme === 'light' ? 'border-[#ebebeb]' : 'border-[#2e2e2e]'
+                          }`}>
+                            <span className={`text-[10px] ${
+                              theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'
+                            }`}>
+                              {isFr ? 'Aperçu' : 'Preview'}
+                            </span>
+                            <div className={`px-2 py-0.5 rounded-[4px] border text-center max-w-[160px] ${
+                              theme === 'light'
+                                ? 'bg-white border-[#dfdfdf] text-[#171717]'
+                                : 'bg-[#171717] border-[#363636] text-white'
+                            }`}>
+                              <div className="text-[10.5px] font-semibold truncate">{sample1 || sample2}</div>
+                              {sample1 && sample2 && (
+                                <div className={`text-[9.5px] font-mono truncate ${
+                                  theme === 'light' ? 'text-[#525252]' : 'text-[#b5b5b5]'
+                                }`}>
+                                  {sample2}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Reprojected Comparison Layer Legend if active */}
                 {showOutputCompare && processedJob && (
                   <div className={`p-3.5 rounded-2xl border space-y-2 ${
@@ -1725,29 +2055,70 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
               </>
             )}
 
-            {/* Clicked Feature Popup Overlay */}
-            {selectedFeatureProps && (
-              <div className="absolute top-4 right-4 z-20 bg-[#121B19]/95 border border-stone-700 p-3.5 rounded-2xl shadow-2xl max-w-sm w-full backdrop-blur-md">
-                <div className="flex items-center justify-between pb-2 border-b border-stone-800">
-                  <span className="font-display font-bold text-xs text-[#F4F8F2] flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-amber-400" />
-                    <span>Feature Attributes</span>
+            {/* Selected Feature Overlay Card */}
+            {selectedFeature && (
+              <div className={`absolute top-4 right-4 z-[1000] border p-3.5 rounded-xl shadow-lg max-w-sm w-full backdrop-blur-md ${
+                theme === 'light'
+                  ? 'bg-white/95 border-[#dfdfdf] text-[#171717]'
+                  : 'bg-[#1c1c1c]/95 border-[#363636] text-white'
+              }`}>
+                <div className={`flex items-center justify-between gap-2 pb-2 border-b ${
+                  theme === 'light' ? 'border-[#ebebeb]' : 'border-[#2e2e2e]'
+                }`}>
+                  <span className="font-semibold text-xs flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-[#3ecf8e] shrink-0" />
+                    <span className="truncate">
+                      {isFr ? `Entité #${selectedFeature.featureIndex + 1}` : `Feature #${selectedFeature.featureIndex + 1}`}
+                    </span>
                   </span>
-                  <button
-                    onClick={() => setSelectedFeatureProps(null)}
-                    className="text-stone-400 hover:text-white p-1 rounded-sm hover:bg-stone-800 transition-colors"
-                    aria-label="Close"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onOpenGdbEditor && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenGdbEditor(selectedFeature.datasetId, selectedFeature.featureIndex)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[5px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#121212] text-[11px] font-semibold transition-colors cursor-pointer"
+                        title={isFr ? 'Ouvrir cette entité dans l’éditeur' : 'Open this feature in the editor'}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>{isFr ? 'Modifier' : 'Edit Feature'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={clearSelectedFeature}
+                      className={`p-1 rounded-[5px] transition-colors cursor-pointer ${
+                        theme === 'light'
+                          ? 'text-[#707070] hover:text-[#171717] hover:bg-[#fafafa]'
+                          : 'text-[#9a9a9a] hover:text-white hover:bg-[#2a2a2a]'
+                      }`}
+                      aria-label="Close"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="max-h-48 overflow-y-auto mt-2 space-y-1.5 font-mono text-xs">
-                  {Object.entries(selectedFeatureProps).map(([k, v]) => (
-                    <div key={k} className="flex justify-between py-0.5 border-b border-stone-800/60 text-[11px]">
-                      <span className="text-stone-400">{k}:</span>
-                      <span className="text-amber-300 font-medium ml-2 text-right truncate">{String(v)}</span>
+                <div className="max-h-48 overflow-y-auto mt-2 space-y-1 font-mono text-[11px]">
+                  {Object.entries(selectedFeature.properties).length === 0 ? (
+                    <div className={`italic py-1 ${theme === 'light' ? 'text-[#9a9a9a]' : 'text-[#707070]'}`}>
+                      {isFr ? 'Aucun attribut' : 'No attributes'}
                     </div>
-                  ))}
+                  ) : (
+                    Object.entries(selectedFeature.properties).map(([k, v]) => (
+                      <div
+                        key={k}
+                        className={`flex justify-between gap-3 py-0.5 border-b ${
+                          theme === 'light' ? 'border-[#f0f0f0]' : 'border-[#2a2a2a]'
+                        }`}
+                      >
+                        <span className={`shrink-0 ${theme === 'light' ? 'text-[#707070]' : 'text-[#9a9a9a]'}`}>{k}:</span>
+                        <span className={`font-medium text-right truncate ${
+                          theme === 'light' ? 'text-[#146c4d]' : 'text-[#3ecf8e]'
+                        }`}>
+                          {v !== null && v !== undefined ? String(v) : '-'}
+                        </span>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -2366,23 +2737,33 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                         {pageRowIndices.map((originalIdx: number) => {
                           const f = features[originalIdx];
                           const isSelected = selectedRowIndices.has(originalIdx);
+                          const isFocused =
+                            selectedFeature?.datasetId === dataset?.id &&
+                            selectedFeature?.featureIndex === originalIdx;
                           return (
                             <tr
+                              id={`map-attr-row-${originalIdx}`}
                               key={originalIdx}
                               onClick={() => zoomToFeature(f, originalIdx)}
                               className={`cursor-pointer transition-colors group ${
-                                isSelected
+                                isFocused
                                   ? theme === 'light'
-                                    ? 'bg-amber-100/70 hover:bg-amber-100 text-stone-950'
-                                    : 'bg-amber-500/15 hover:bg-amber-500/20 text-stone-100'
-                                  : theme === 'light'
-                                  ? 'hover:bg-amber-50/80 text-stone-900'
-                                  : 'hover:bg-stone-850/60 text-stone-200'
+                                    ? 'bg-[#3ecf8e]/16 hover:bg-[#3ecf8e]/22 text-[#171717] ring-1 ring-inset ring-[#3ecf8e]/65'
+                                    : 'bg-[#3ecf8e]/16 hover:bg-[#3ecf8e]/22 text-white ring-1 ring-inset ring-[#3ecf8e]/65'
+                                  : isSelected
+                                    ? theme === 'light'
+                                      ? 'bg-amber-100/70 hover:bg-amber-100 text-stone-950'
+                                      : 'bg-amber-500/15 hover:bg-amber-500/20 text-stone-100'
+                                    : theme === 'light'
+                                      ? 'hover:bg-amber-50/80 text-stone-900'
+                                      : 'hover:bg-stone-850/60 text-stone-200'
                               }`}
-                              title="Click to zoom to this feature on the map"
+                              title="Click to highlight and zoom to this feature on the map"
                             >
                               <td
-                                className="py-2 px-3 text-center"
+                                className={`py-2 px-3 text-center ${
+                                  isFocused ? 'border-l-2 border-l-[#3ecf8e]' : ''
+                                }`}
                                 onClick={(e) => toggleRowSelection(originalIdx, e)}
                               >
                                 <input
@@ -2393,7 +2774,15 @@ export const MapPreview: React.FC<MapPreviewProps> = ({
                                   aria-label={`Select row ${originalIdx + 1}`}
                                 />
                               </td>
-                              <td className={`py-2 px-3 tabular-nums ${theme === 'light' ? 'text-stone-500 group-hover:text-amber-800' : 'text-stone-500 group-hover:text-amber-400'}`}>
+                              <td className={`py-2 px-3 tabular-nums ${
+                                isFocused
+                                  ? theme === 'light'
+                                    ? 'text-[#146c4d] font-bold'
+                                    : 'text-[#3ecf8e] font-bold'
+                                  : theme === 'light'
+                                    ? 'text-stone-500 group-hover:text-amber-800'
+                                    : 'text-stone-500 group-hover:text-amber-400'
+                              }`}>
                                 {originalIdx + 1}
                               </td>
                               {dataset.fields.map(field => {

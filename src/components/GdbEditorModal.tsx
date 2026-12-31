@@ -68,6 +68,7 @@ interface GdbEditorModalProps {
   allDatasets: SpatialDataset[];
   relationships?: DefinedRelationship[];
   onSaveDataset: (updated: SpatialDataset) => void;
+  initialFocusedRowIndex?: number | null;
 }
 
 export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
@@ -77,6 +78,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   allDatasets,
   relationships = [],
   onSaveDataset,
+  initialFocusedRowIndex = null,
 }) => {
   const { lang } = useI18n();
   const { theme } = useTheme();
@@ -97,6 +99,7 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
   const [queryConfig, setQueryConfig] = useState<TableQueryConfig>(() => createDefaultTableQueryConfig());
   const [showQueryBuilder, setShowQueryBuilder] = useState(false);
   const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
+  const [focusedRowIndex, setFocusedRowIndex] = useState<number | null>(null);
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [page, setPage] = useState(0);
   const pageSize = 25;
@@ -190,7 +193,32 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
     if (currentSource.isNonSpatial) {
       setExportFormat('csv');
     }
-  }, [currentSource]);
+    if (
+      initialFocusedRowIndex !== null &&
+      initialFocusedRowIndex !== undefined &&
+      initialFocusedRowIndex >= 0 &&
+      initialFocusedRowIndex < (currentSource.geojson?.features?.length || 0)
+    ) {
+      setEditorTab('grid');
+      setFocusedRowIndex(initialFocusedRowIndex);
+      setSelectedRowIndices(new Set([initialFocusedRowIndex]));
+      setPage(Math.floor(initialFocusedRowIndex / pageSize));
+    } else {
+      setFocusedRowIndex(null);
+    }
+  }, [currentSource, initialFocusedRowIndex]);
+
+  // Smoothly scroll focused row into view when opened from the map
+  useEffect(() => {
+    if (!isOpen || focusedRowIndex === null || editorTab !== 'grid') return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`gdb-editor-row-${focusedRowIndex}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, focusedRowIndex, editorTab, page]);
 
   // Automatically default editScope and exportScope to 'selected' whenever rows are checked
   useEffect(() => {
@@ -1756,11 +1784,18 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                       const props = feat?.properties || {};
                       const geom = feat?.geometry;
                       const isSelected = selectedRowIndices.has(rowIdx);
+                      const isFocused = focusedRowIndex === rowIdx;
                       return (
                         <tr
+                          id={`gdb-editor-row-${rowIdx}`}
                           key={`row-${rowIdx}`}
+                          onClick={() => setFocusedRowIndex(rowIdx)}
                           className={
-                            isSelected
+                            isFocused
+                              ? theme === 'light'
+                                ? 'bg-[#3ecf8e]/18 hover:bg-[#3ecf8e]/24 ring-1 ring-inset ring-[#3ecf8e]/70'
+                                : 'bg-[#3ecf8e]/16 hover:bg-[#3ecf8e]/22 ring-1 ring-inset ring-[#3ecf8e]/65'
+                              : isSelected
                               ? 'bg-amber-500/15 hover:bg-amber-500/20'
                               : 'hover:bg-white/[0.02]'
                           }
@@ -1774,7 +1809,15 @@ export const GdbEditorModal: React.FC<GdbEditorModalProps> = ({
                               aria-label={`Select row ${rowIdx + 1}`}
                             />
                           </td>
-                          <td className="py-1.5 px-3 text-center text-stone-500">{rowIdx + 1}</td>
+                          <td
+                            className={`py-1.5 px-3 text-center font-semibold ${
+                              isFocused
+                                ? 'text-[#24b47e] border-l-2 border-[#3ecf8e]'
+                                : 'text-stone-500'
+                            }`}
+                          >
+                            {rowIdx + 1}
+                          </td>
                           {draftFields.map((f) => {
                             const val = props[f.name];
                             const display = val === null || val === undefined ? '' : String(val);

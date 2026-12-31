@@ -24,7 +24,7 @@ export interface FastCanvasPointLayerInstance extends L.Layer {
 export function createFastCanvasPointLayer(
   features: any[],
   initialStyle: FastCanvasPointStyle,
-  onFeatureClick?: (feature: any) => void
+  onFeatureClick?: (feature: any, featureIndex: number) => void
 ): FastCanvasPointLayerInstance {
   const count = features.length;
   const lats = new Float64Array(count);
@@ -160,7 +160,7 @@ export function createFastCanvasPointLayer(
     }
 
     if (bestIdx >= 0 && features[bestIdx]) {
-      onFeatureClick(features[bestIdx]);
+      onFeatureClick(features[bestIdx], bestIdx);
     }
   };
 

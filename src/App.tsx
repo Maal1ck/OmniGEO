@@ -355,6 +355,7 @@ export default function App() {
   const [isRelationshipMapperOpen, setIsRelationshipMapperOpen] = useState(false);
   const [isGdbEditorOpen, setIsGdbEditorOpen] = useState(false);
   const [gdbEditorDatasetId, setGdbEditorDatasetId] = useState<string | null>(null);
+  const [gdbEditorFocusedRowIndex, setGdbEditorFocusedRowIndex] = useState<number | null>(null);
   const [isDataCleaningOpen, setIsDataCleaningOpen] = useState(false);
   const [dataCleaningDatasetId, setDataCleaningDatasetId] = useState<string | null>(null);
   const [idConfigs, setIdConfigs] = useState<Record<string, DatasetIdConfig>>({});
@@ -397,8 +398,11 @@ export default function App() {
     setIsPostgresReportOpen(true);
   };
 
-  const handleOpenGdbEditor = (datasetId: string) => {
+  const handleOpenGdbEditor = (datasetId: string, featureIndex?: number | null) => {
     setGdbEditorDatasetId(datasetId);
+    setGdbEditorFocusedRowIndex(
+      typeof featureIndex === 'number' && Number.isFinite(featureIndex) ? featureIndex : null
+    );
     setIsGdbEditorOpen(true);
   };
 
@@ -1034,6 +1038,7 @@ export default function App() {
             datasets={datasets}
             onSelectDataset={(d) => setSelectedDatasetId(d.id)}
             processedJob={processedJobForPreview}
+            onOpenGdbEditor={handleOpenGdbEditor}
             isOverlayOpen={isCRSModalOpen || isCommandPaletteOpen || isPythonModalOpen || isDoctorOpen || isHarmonizerOpen || isCertificateOpen || isAggregationModalOpen || isRelationshipMapperOpen || isGdbEditorOpen || isDataCleaningOpen}
           />
         )}
@@ -1248,11 +1253,15 @@ export default function App() {
       {/* File Geodatabase (.gdb) & Attribute Table Editor Modal */}
       <GdbEditorModal
         isOpen={isGdbEditorOpen}
-        onClose={() => setIsGdbEditorOpen(false)}
+        onClose={() => {
+          setIsGdbEditorOpen(false);
+          setGdbEditorFocusedRowIndex(null);
+        }}
         dataset={datasets.find((d) => d.id === gdbEditorDatasetId) || datasets[0] || null}
         allDatasets={datasets}
         relationships={definedRelationships}
         onSaveDataset={handleUpdateDataset}
+        initialFocusedRowIndex={gdbEditorFocusedRowIndex}
       />
 
       {/* Attribute Data Cleaning & Numeric Audit Modal */}
